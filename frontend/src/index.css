@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
+}
+
+.leaflet-container {
+  font-family: 'Inter', system-ui, sans-serif;
+  z-index: 1;
+}
+
+/* Dark mode support for OpenStreetMap tiles & Recharts */
+html.dark .leaflet-tile-pane {
+  filter: brightness(0.85) invert(1) contrast(0.92) hue-rotate(195deg) saturate(0.75);
+}
+
+html.dark .recharts-cartesian-grid line {
+  stroke: #334155;
+}
+
+html.dark .recharts-text {
+  fill: #94a3b8;
+}
+
+html.dark .recharts-default-tooltip {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .recharts-tooltip-item {
+  color: #e2e8f0 !important;
+}

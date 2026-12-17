@@ -1,0 +1,75 @@
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { api, getStoredToken, setStoredToken } from '../api/client';
+
+const AuthContext = createContext(null);
+
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [dataSource, setDataSource] = useState('synthetic_demo');
+  const [loading, setLoading] = useState(true);
+
+  const refreshMe = useCallback(async () => {
+    const token = getStoredToken();
+    if (!token) {
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const res = await api.getMe();
+      setUser(res.user);
+      setDataSource(res.dataSource || 'synthetic_demo');
+    } catch {
+      setStoredToken('');
+      setUser(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshMe();
+  }, [refreshMe]);
+
+  const login = useCallback(async ({ email, password, rememberMe }) => {
+    const res = await api.login({ email, password, rememberMe });
+    setStoredToken(res.token, rememberMe);
+    setUser(res.user);
+    setDataSource(res.dataSource || 'synthetic_demo');
+    return res.user;
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      if (getStoredToken()) {
+        await api.logout();
+      }
+    } catch {
+      // ignore logout error
+    } finally {
+      setStoredToken('');
+      setUser(null);
+    }
+  }, []);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        setUser,
+        dataSource,
+        setDataSource,
+        loading,
+        login,
+        logout,
+        refreshMe,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  return useContext(AuthContext);
+}
