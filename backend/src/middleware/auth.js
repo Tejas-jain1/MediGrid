@@ -7,8 +7,15 @@ export function normalizeRole(role) {
   const r = String(role || '').trim().toLowerCase();
   if (r === 'super_admin' || r === 'district_admin') return 'super_admin';
   if (r === 'phc_admin') return 'phc_admin';
+  if (r === 'inventory_manager') return 'inventory_manager';
   if (r === 'phc_staff' || r === 'pharmacist') return 'phc_staff';
   return 'phc_staff';
+}
+
+function roleGroup(role) {
+  const r = normalizeRole(role);
+  if (r === 'inventory_manager' || r === 'phc_staff') return 'phc_staff_group';
+  return r;
 }
 
 export function normalizeApprovalStatus(status) {
@@ -125,15 +132,15 @@ export function requireSuperAdmin(req, res, next) {
 }
 
 export function requireRole(...allowedRoles) {
-  const normalizedAllowed = allowedRoles.map(normalizeRole);
+  const normalizedGroups = new Set(allowedRoles.map(roleGroup));
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
-    const userRole = normalizeRole(req.user.role);
-    if (!normalizedAllowed.includes(userRole)) {
+    const userGroup = roleGroup(req.user.role);
+    if (!normalizedGroups.has(userGroup)) {
       return res.status(403).json({
-        error: `Access denied. Required role: ${normalizedAllowed.join(' or ')}.`,
+        error: `Access denied. Required role: ${allowedRoles.join(' or ')}.`,
       });
     }
     next();

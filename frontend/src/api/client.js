@@ -83,33 +83,88 @@ export const api = {
 
   // Dashboard & Core Analytics
   getDashboard: (scenario = 'baseline') => request(`/dashboard?scenario=${scenario}`),
+  getDashboardStats: (scenario = 'baseline') => request(`/dashboard/stats?scenario=${scenario}`),
+  getDashboardAlerts: (scenario = 'baseline') => request(`/dashboard/alerts?scenario=${scenario}`),
+  getDashboardStockSummary: (scenario = 'baseline') =>
+    request(`/dashboard/stock-summary?scenario=${scenario}`),
   resetDemo: () => request('/dashboard/reset-demo', { method: 'POST' }),
+
+  // PHCs
   getPhcs: (scenario = 'baseline') => request(`/phcs?scenario=${scenario}`),
   getPhcDetail: (id, scenario = 'baseline') => request(`/phcs/${id}?scenario=${scenario}`),
+  getPhcInventory: (id, scenario = 'baseline') =>
+    request(`/phcs/${id}/inventory?scenario=${scenario}`),
+  createPhc: (payload) =>
+    request('/phcs', { method: 'POST', body: JSON.stringify(payload) }),
+  updatePhc: (id, payload) =>
+    request(`/phcs/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePhc: (id) => request(`/phcs/${id}`, { method: 'DELETE' }),
+
+  // Medicines & Batches
   getMedicines: (scenario = 'baseline') => request(`/medicines?scenario=${scenario}`),
+  getMedicineDetail: (id, scenario = 'baseline') =>
+    request(`/medicines/${id}?scenario=${scenario}`),
   createMedicine: (payload) =>
     request('/medicines', { method: 'POST', body: JSON.stringify(payload) }),
   updateMedicine: (id, payload) =>
     request(`/medicines/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteMedicine: (id) => request(`/medicines/${id}`, { method: 'DELETE' }),
+
   getBatches: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return request(`/batches${qs ? `?${qs}` : ''}`);
   },
+  getBatchesExpiry: () => request('/batches/expiry'),
+  getBatchDetail: (id) => request(`/batches/${id}`),
   createBatch: (payload) =>
     request('/batches', { method: 'POST', body: JSON.stringify(payload) }),
   updateBatch: (id, payload) =>
     request(`/batches/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  // Expiry & Forecasting
   getExpiryReport: (scenario = 'baseline') => request(`/expiry?scenario=${scenario}`),
+  getExpirySummary: (scenario = 'baseline') => request(`/expiry/summary?scenario=${scenario}`),
+  getBatchExpiryDetail: (batchId, scenario = 'baseline') =>
+    request(`/expiry/${batchId}?scenario=${scenario}`),
+  getConsumption: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/consumption${qs ? `?${qs}` : ''}`);
+  },
+  logConsumption: (payload) =>
+    request('/consumption', { method: 'POST', body: JSON.stringify(payload) }),
   getForecasts: (scenario = 'baseline') => request(`/forecasts?scenario=${scenario}`),
+  getForecastDetail: (phcId, medicineId, scenario = 'baseline') =>
+    request(`/forecasts/${phcId}/${medicineId}?scenario=${scenario}`),
+
+  // Redistribution & AI
   getRedistributions: (scenario = 'baseline') => request(`/redistributions?scenario=${scenario}`),
+  recommendRedistributions: (scenario = 'baseline') =>
+    request('/redistributions/recommend', {
+      method: 'POST',
+      body: JSON.stringify({ scenario }),
+    }),
+  approveRedistribution: (id) =>
+    request(`/redistributions/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
+  rejectRedistribution: (id, reason = '') =>
+    request(`/redistributions/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  executeRedistributionById: (id, reason = '') =>
+    request(`/redistributions/${encodeURIComponent(id)}/execute`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  getRedistributionHistory: (scenario = 'baseline') =>
+    request(`/redistributions/history?scenario=${scenario}`),
   executeTransfer: (payload) =>
     request('/redistributions/execute', { method: 'POST', body: JSON.stringify(payload) }),
   dismissTransfer: (payload) =>
     request('/redistributions/dismiss', { method: 'POST', body: JSON.stringify(payload) }),
-  explainWithAi: (contextType, payload) =>
+  explainWithAi: (contextType, payload, opts = {}) =>
     request('/ai/explain', {
       method: 'POST',
-      body: JSON.stringify({ contextType, payload }),
+      body: JSON.stringify({ contextType, payload, ...opts }),
     }),
 
   // Requirements & Surplus Offers
@@ -148,6 +203,6 @@ export const api = {
   // Notifications & Audit
   getNotifications: () => request('/notifications'),
   markNotificationRead: (id) => request(`/notifications/${id}/read`, { method: 'PATCH' }),
-  markAllNotificationsRead: () => request('/notifications/read-all', { method: 'POST' }),
+  markAllNotificationsRead: () => request('/notifications/read-all', { method: 'PATCH' }),
   getAuditLogs: () => request('/audit'),
 };

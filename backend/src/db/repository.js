@@ -1,20 +1,63 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { hasSupabaseConfig } from '../config/env.js';
+import { env, hasSupabaseConfig } from '../config/env.js';
 import { getSupabaseClient } from './supabase.js';
 import { createSeedData } from './seedData.js';
 import { emitNotificationEvent } from './notificationBus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STORE_DIR = process.env.VERCEL
-  ? path.join(os.tmpdir(), 'medigrid-data')
-  : path.resolve(__dirname, '../../data');
+const USE_LOCAL_DEMO_FILE =
+  !process.env.VERCEL && env.nodeEnv !== 'production' && env.nodeEnv !== 'test';
+const STORE_DIR = path.resolve(__dirname, '../../data');
 const STORE_FILE = path.join(STORE_DIR, 'medigrid-store.json');
 
 let activeDataSource = hasSupabaseConfig ? 'supabase' : 'synthetic_demo';
+
+// In-process per-resource mutex for atomic concurrency control in non-PG/demo runs
+const mutexChains = new Map();
+async function withLock(lockKey, task) {
+  const prev = mutexChains.get(lockKey) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  mutexChains.set(lockKey, chained);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (mutexChains.get(lockKey) === chained) {
+      mutexChains.delete(lockKey);
+    }
+  }
+}
+
+function isMissingRelationError(err) {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    code === 'PGRST202' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table') ||
+    msg.includes('could not find the function')
+  );
+}
+
+async function resolveTableName(supabase, primary, fallback) {
+  const { error } = await supabase.from(primary).select('id').limit(1);
+  if (!error) return primary;
+  if (isMissingRelationError(error) && fallback) {
+    return fallback;
+  }
+  return primary;
+}
 
 function normalizeStoredUser(u) {
   const rawRole = String(u.role || '').toLowerCase();
@@ -47,46 +90,55 @@ function normalizeStoredUser(u) {
   };
 }
 
+function ensureDemoExtras(store) {
+  return {
+    requirements: [],
+    surplusOffers: [],
+    matches: [],
+    exchanges: [],
+    notifications: [],
+    userApprovals: [],
+    adminAuditLogs: [],
+    auditLogs: [],
+    transferLogs: [],
+    inventoryAlerts: [],
+    forecasts: [],
+    redistributionRecommendations: [],
+    ...store,
+  };
+}
+
 function loadOrCreateDemoStore() {
-  try {
-    if (fs.existsSync(STORE_FILE)) {
-      const raw = fs.readFileSync(STORE_FILE, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.phcs) && Array.isArray(parsed.users)) {
-        const seeded = createSeedData();
-        const store = {
-          requirements: [],
-          surplusOffers: [],
-          matches: [],
-          exchanges: [],
-          notifications: [],
-          userApprovals: [],
-          adminAuditLogs: [],
-          auditLogs: [],
-          transferLogs: [],
-          ...parsed,
-        };
-        store.users = store.users.map(normalizeStoredUser);
-        // Ensure demo Super Admin exists idempotently without duplicating users
-        const superAdminSeed = seeded.users.find((u) => u.email === 'superadmin@medigrid.demo');
-        if (
-          superAdminSeed &&
-          !store.users.some((u) => u.email.toLowerCase() === 'superadmin@medigrid.demo')
-        ) {
-          store.users.unshift(superAdminSeed);
+  if (USE_LOCAL_DEMO_FILE) {
+    try {
+      if (fs.existsSync(STORE_FILE)) {
+        const raw = fs.readFileSync(STORE_FILE, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.phcs) && Array.isArray(parsed.users)) {
+          const seeded = createSeedData();
+          const store = ensureDemoExtras(parsed);
+          store.users = store.users.map(normalizeStoredUser);
+          const superAdminSeed = seeded.users.find((u) => u.email === 'superadmin@medigrid.demo');
+          if (
+            superAdminSeed &&
+            !store.users.some((u) => u.email.toLowerCase() === 'superadmin@medigrid.demo')
+          ) {
+            store.users.unshift(superAdminSeed);
+          }
+          return store;
         }
-        return store;
       }
+    } catch (err) {
+      console.warn('[MediGrid] Failed to read persisted demo store, re-seeding:', err.message);
     }
-  } catch (err) {
-    console.warn('[MediGrid] Failed to read persisted store, re-seeding:', err.message);
   }
-  const seeded = createSeedData();
+  const seeded = ensureDemoExtras(createSeedData());
   saveDemoStore(seeded);
   return seeded;
 }
 
 function saveDemoStore(store) {
+  if (!USE_LOCAL_DEMO_FILE) return;
   try {
     if (!fs.existsSync(STORE_DIR)) {
       fs.mkdirSync(STORE_DIR, { recursive: true });
@@ -147,26 +199,58 @@ function mapBatchRow(row) {
 
 function mapConsumptionRow(row) {
   return {
+    id: row.id || null,
     phcId: row.phc_id,
     medicineId: row.medicine_id,
     logDate: row.log_date,
     unitsConsumed: Number(row.units_consumed),
+    isSyntheticDemo: Boolean(row.is_synthetic_demo),
   };
 }
 
 function mapTransferRow(row) {
+  const rawStatus = String(row.status || 'completed');
+  const normalizedStatus =
+    rawStatus === 'completed' || rawStatus === 'Executed'
+      ? 'Executed'
+      : rawStatus === 'dismissed' || rawStatus === 'Dismissed'
+        ? 'Dismissed'
+        : rawStatus;
+  return {
+    id: row.id,
+    recommendationId: row.recommendation_id || null,
+    recommendationKey: row.recommendation_key,
+    fromPhcId: row.from_phc_id,
+    toPhcId: row.to_phc_id,
+    medicineId: row.medicine_id,
+    sourceBatchId: row.source_batch_id || null,
+    batchNumber: row.batch_number,
+    quantity: Number(row.quantity),
+    status: normalizedStatus,
+    reason: row.reason || '',
+    actorUserId: row.actor_user_id || null,
+    createdAt: row.executed_at || row.created_at,
+  };
+}
+
+function mapRecommendationRow(row) {
   return {
     id: row.id,
     recommendationKey: row.recommendation_key,
     fromPhcId: row.from_phc_id,
     toPhcId: row.to_phc_id,
     medicineId: row.medicine_id,
+    batchId: row.batch_id || null,
     batchNumber: row.batch_number,
-    quantity: Number(row.quantity),
-    status: row.status,
-    reason: row.reason || '',
-    actorUserId: row.actor_user_id || null,
+    suggestedQuantity: Number(row.suggested_quantity),
+    priority: row.priority || 'High',
+    status: row.status || 'pending',
+    rationale: row.rationale || '',
+    reviewedBy: row.reviewed_by || null,
+    reviewedAt: row.reviewed_at || null,
+    rejectionReason: row.rejection_reason || '',
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -333,6 +417,11 @@ function mapAuditRow(row) {
 
 async function fetchAllFromSupabase() {
   const supabase = getSupabaseClient();
+  const [batchTable, transferTable] = await Promise.all([
+    resolveTableName(supabase, 'medicine_batches', 'batches'),
+    resolveTableName(supabase, 'redistribution_transfers', 'transfer_logs'),
+  ]);
+
   const [
     phcsRes,
     medsRes,
@@ -346,12 +435,15 @@ async function fetchAllFromSupabase() {
     exRes,
     notifRes,
     auditRes,
+    redRecRes,
+    alertsRes,
+    forecastsRes,
   ] = await Promise.all([
     supabase.from('phcs').select('*').order('id'),
     supabase.from('medicines').select('*').order('id'),
-    supabase.from('batches').select('*').order('expiry_date'),
+    supabase.from(batchTable).select('*').order('expiry_date'),
     supabase.from('consumption_history').select('*').order('log_date', { ascending: true }),
-    supabase.from('transfer_logs').select('*').order('created_at', { ascending: false }),
+    supabase.from(transferTable).select('*').order('created_at', { ascending: false }),
     supabase.from('profiles').select('*').order('created_at', { ascending: false }),
     supabase.from('medicine_requirements').select('*').order('created_at', { ascending: false }),
     supabase.from('surplus_offers').select('*').order('created_at', { ascending: false }),
@@ -359,6 +451,9 @@ async function fetchAllFromSupabase() {
     supabase.from('exchange_connections').select('*').order('created_at', { ascending: false }),
     supabase.from('notifications').select('*').order('created_at', { ascending: false }),
     supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200),
+    supabase.from('redistribution_recommendations').select('*').order('created_at', { ascending: false }),
+    supabase.from('inventory_alerts').select('*').order('created_at', { ascending: false }),
+    supabase.from('forecasts').select('*'),
   ]);
 
   if (phcsRes.error) throw phcsRes.error;
@@ -381,39 +476,59 @@ async function fetchAllFromSupabase() {
     notifications: (notifRes.data || []).map(mapNotificationRow),
     userApprovals: [],
     auditLogs: (auditRes.data || []).map(mapAuditRow),
+    redistributionRecommendations: redRecRes.error
+      ? []
+      : (redRecRes.data || []).map(mapRecommendationRow),
+    inventoryAlerts: alertsRes.error ? [] : alertsRes.data || [],
+    storedForecasts: forecastsRes.error ? [] : forecastsRes.data || [],
   };
 }
 
 export async function getAllData() {
   if (hasSupabaseConfig && getSupabaseClient()) {
-    try {
-      const data = await fetchAllFromSupabase();
-      activeDataSource = 'supabase';
-      return { ...data, dataSource: 'supabase' };
-    } catch (err) {
-      console.warn('[MediGrid] Supabase query failed, using demo store:', err.message);
-      activeDataSource = 'synthetic_demo';
-    }
-  } else {
-    activeDataSource = 'synthetic_demo';
+    const data = await fetchAllFromSupabase();
+    activeDataSource = 'supabase';
+    return { ...data, dataSource: 'supabase', isDemoData: false };
   }
 
+  if (env.requireSupabase) {
+    const err = new Error(
+      'Supabase PostgreSQL is required in this environment (REQUIRE_SUPABASE=true).'
+    );
+    err.status = 503;
+    throw err;
+  }
+
+  activeDataSource = 'synthetic_demo';
   return {
     ...demoStore,
     dataSource: activeDataSource,
+    isDemoData: true,
   };
 }
 
 export function getDataSourceStatus() {
+  const storageMode =
+    activeDataSource === 'supabase'
+      ? 'supabase_postgres'
+      : USE_LOCAL_DEMO_FILE
+        ? 'local_file_demo'
+        : 'memory_demo';
   return {
     dataSource: activeDataSource,
     isDemoData: activeDataSource === 'synthetic_demo',
     supabaseConfigured: hasSupabaseConfig,
+    storageMode,
   };
 }
 
 export function resetDemoData() {
-  demoStore = createSeedData();
+  if (activeDataSource === 'supabase') {
+    const err = new Error('Cannot reset synthetic demo data when connected to live Supabase');
+    err.status = 400;
+    throw err;
+  }
+  demoStore = ensureDemoExtras(createSeedData());
   saveDemoStore(demoStore);
   return demoStore;
 }
@@ -647,8 +762,129 @@ export async function recordUserApprovalAction({ targetUserId, reviewerUserId, a
 }
 
 // =========================================================
-// MEDICINES & BATCHES
+// PHCS, MEDICINES & BATCHES
 // =========================================================
+
+export async function createPhc(payload) {
+  const newPhc = {
+    id:
+      payload.id ||
+      `PHC-${String(payload.name || 'NEW')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 4)}-${Math.floor(10 + Math.random() * 90)}`,
+    name: payload.name.trim(),
+    district: payload.district.trim(),
+    state: (payload.state || 'Rajasthan').trim(),
+    address: (payload.address || `${payload.name}, ${payload.district}`).trim(),
+    latitude: Number(payload.latitude ?? 26.9124),
+    longitude: Number(payload.longitude ?? 75.7873),
+    contactPerson: payload.contactPerson.trim(),
+    contactPhone: payload.contactPhone.trim(),
+    contactEmail: payload.contactEmail.trim().toLowerCase(),
+    populationServed: Number(payload.populationServed || 0),
+  };
+
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const { data, error } = await getSupabaseClient()
+      .from('phcs')
+      .insert({
+        id: newPhc.id,
+        name: newPhc.name,
+        district: newPhc.district,
+        state: newPhc.state,
+        address: newPhc.address,
+        latitude: newPhc.latitude,
+        longitude: newPhc.longitude,
+        contact_person: newPhc.contactPerson,
+        contact_phone: newPhc.contactPhone,
+        contact_email: newPhc.contactEmail,
+        population_served: newPhc.populationServed,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return mapPhcRow(data);
+  }
+
+  if (demoStore.phcs.some((p) => p.id.toLowerCase() === newPhc.id.toLowerCase())) {
+    const err = new Error(`PHC ID ${newPhc.id} already exists`);
+    err.status = 409;
+    throw err;
+  }
+  demoStore.phcs.push(newPhc);
+  saveDemoStore(demoStore);
+  return newPhc;
+}
+
+export async function updatePhc(id, updates) {
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const patch = {};
+    if (updates.name !== undefined) patch.name = updates.name;
+    if (updates.district !== undefined) patch.district = updates.district;
+    if (updates.state !== undefined) patch.state = updates.state;
+    if (updates.address !== undefined) patch.address = updates.address;
+    if (updates.latitude !== undefined) patch.latitude = Number(updates.latitude);
+    if (updates.longitude !== undefined) patch.longitude = Number(updates.longitude);
+    if (updates.contactPerson !== undefined) patch.contact_person = updates.contactPerson;
+    if (updates.contactPhone !== undefined) patch.contact_phone = updates.contactPhone;
+    if (updates.contactEmail !== undefined) patch.contact_email = updates.contactEmail.toLowerCase();
+    if (updates.populationServed !== undefined) patch.population_served = Number(updates.populationServed);
+
+    const { data, error } = await getSupabaseClient()
+      .from('phcs')
+      .update(patch)
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    return mapPhcRow(data);
+  }
+
+  const idx = demoStore.phcs.findIndex((p) => p.id === id);
+  if (idx === -1) {
+    const err = new Error(`PHC ${id} not found`);
+    err.status = 404;
+    throw err;
+  }
+  demoStore.phcs[idx] = {
+    ...demoStore.phcs[idx],
+    ...updates,
+    latitude: updates.latitude !== undefined ? Number(updates.latitude) : demoStore.phcs[idx].latitude,
+    longitude: updates.longitude !== undefined ? Number(updates.longitude) : demoStore.phcs[idx].longitude,
+    populationServed:
+      updates.populationServed !== undefined
+        ? Number(updates.populationServed)
+        : demoStore.phcs[idx].populationServed,
+  };
+  saveDemoStore(demoStore);
+  return demoStore.phcs[idx];
+}
+
+export async function deletePhc(id) {
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const { data, error } = await getSupabaseClient()
+      .from('phcs')
+      .delete()
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    return mapPhcRow(data);
+  }
+
+  const idx = demoStore.phcs.findIndex((p) => p.id === id);
+  if (idx === -1) {
+    const err = new Error(`PHC ${id} not found`);
+    err.status = 404;
+    throw err;
+  }
+  const [removed] = demoStore.phcs.splice(idx, 1);
+  demoStore.batches = demoStore.batches.filter((b) => b.phcId !== id);
+  demoStore.consumptionHistory = demoStore.consumptionHistory.filter((c) => c.phcId !== id);
+  saveDemoStore(demoStore);
+  return removed;
+}
 
 export async function createMedicine(payload) {
   const newMed = {
@@ -732,9 +968,34 @@ export async function updateMedicine(id, updates) {
   return demoStore.medicines[idx];
 }
 
+export async function deleteMedicine(id) {
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const { data, error } = await getSupabaseClient()
+      .from('medicines')
+      .delete()
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    return mapMedicineRow(data);
+  }
+
+  const idx = demoStore.medicines.findIndex((m) => m.id === id);
+  if (idx === -1) {
+    const err = new Error(`Medicine ${id} not found`);
+    err.status = 404;
+    throw err;
+  }
+  const [removed] = demoStore.medicines.splice(idx, 1);
+  demoStore.batches = demoStore.batches.filter((b) => b.medicineId !== id);
+  demoStore.consumptionHistory = demoStore.consumptionHistory.filter((c) => c.medicineId !== id);
+  saveDemoStore(demoStore);
+  return removed;
+}
+
 export async function createBatch(payload) {
   const newBatch = {
-    id: `b-${crypto.randomUUID().slice(0, 8)}`,
+    id: crypto.randomUUID(),
     batchNumber: payload.batchNumber.trim(),
     phcId: payload.phcId,
     medicineId: payload.medicineId,
@@ -744,14 +1005,24 @@ export async function createBatch(payload) {
     expiryDate: payload.expiryDate,
   };
 
-  if (newBatch.quantity < 0) {
-    throw new Error('Batch quantity cannot be negative');
+  if (Number.isNaN(newBatch.quantity) || newBatch.quantity < 0) {
+    const err = new Error('Batch quantity cannot be negative');
+    err.status = 400;
+    throw err;
+  }
+  if (new Date(newBatch.expiryDate) < new Date(newBatch.manufacturingDate)) {
+    const err = new Error('Expiry date cannot precede manufacturing date');
+    err.status = 400;
+    throw err;
   }
 
   if (activeDataSource === 'supabase' && getSupabaseClient()) {
-    const { data, error } = await getSupabaseClient()
-      .from('batches')
+    const supabase = getSupabaseClient();
+    const batchTable = await resolveTableName(supabase, 'medicine_batches', 'batches');
+    const { data, error } = await supabase
+      .from(batchTable)
       .insert({
+        id: newBatch.id,
         batch_number: newBatch.batchNumber,
         phc_id: newBatch.phcId,
         medicine_id: newBatch.medicineId,
@@ -766,8 +1037,20 @@ export async function createBatch(payload) {
     return mapBatchRow(data);
   }
 
+  if (!demoStore.phcs.some((p) => p.id === newBatch.phcId)) {
+    const err = new Error(`PHC ${newBatch.phcId} not found`);
+    err.status = 404;
+    throw err;
+  }
+  if (!demoStore.medicines.some((m) => m.id === newBatch.medicineId)) {
+    const err = new Error(`Medicine ${newBatch.medicineId} not found`);
+    err.status = 404;
+    throw err;
+  }
   if (demoStore.batches.some((b) => b.batchNumber.toLowerCase() === newBatch.batchNumber.toLowerCase())) {
-    throw new Error(`Batch number ${newBatch.batchNumber} already exists`);
+    const err = new Error(`Batch number ${newBatch.batchNumber} already exists`);
+    err.status = 409;
+    throw err;
   }
   demoStore.batches.push(newBatch);
   saveDemoStore(demoStore);
@@ -775,17 +1058,43 @@ export async function createBatch(payload) {
 }
 
 export async function updateBatch(id, updates) {
+  if (updates.quantity !== undefined && Number(updates.quantity) < 0) {
+    const err = new Error('Batch quantity cannot be negative');
+    err.status = 400;
+    throw err;
+  }
+
   if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const supabase = getSupabaseClient();
+    const batchTable = await resolveTableName(supabase, 'medicine_batches', 'batches');
+
+    if (updates.delta !== undefined && Number(updates.delta) !== 0 && batchTable === 'medicine_batches') {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('adjust_batch_stock_atomic', {
+        p_batch_id: id,
+        p_delta: Number(updates.delta),
+      });
+      if (!rpcErr && rpcData) {
+        return mapBatchRow(rpcData);
+      }
+      if (rpcErr && !isMissingRelationError(rpcErr)) {
+        const err = new Error(rpcErr.message);
+        err.status = 400;
+        throw err;
+      }
+    }
+
     const patch = {};
-    if (updates.quantity !== undefined) patch.quantity = Math.max(0, Number(updates.quantity));
-    if (updates.reservedQuantity !== undefined) patch.reserved_quantity = Math.max(0, Number(updates.reservedQuantity));
+    if (updates.quantity !== undefined) patch.quantity = Number(updates.quantity);
+    if (updates.reservedQuantity !== undefined) {
+      patch.reserved_quantity = Math.max(0, Number(updates.reservedQuantity));
+    }
     if (updates.expiryDate !== undefined) patch.expiry_date = updates.expiryDate;
     if (updates.manufacturingDate !== undefined) patch.manufacturing_date = updates.manufacturingDate;
     if (updates.phcId !== undefined) patch.phc_id = updates.phcId;
     patch.updated_at = new Date().toISOString();
 
-    const { data, error } = await getSupabaseClient()
-      .from('batches')
+    const { data, error } = await supabase
+      .from(batchTable)
       .update(patch)
       .eq('id', id)
       .select()
@@ -794,25 +1103,388 @@ export async function updateBatch(id, updates) {
     return mapBatchRow(data);
   }
 
-  const idx = demoStore.batches.findIndex((b) => b.id === id);
-  if (idx === -1) throw new Error(`Batch ${id} not found`);
-  const nextQty =
-    updates.quantity !== undefined ? Math.max(0, Number(updates.quantity)) : demoStore.batches[idx].quantity;
-  const nextReserved =
-    updates.reservedQuantity !== undefined
-      ? Math.max(0, Number(updates.reservedQuantity))
-      : demoStore.batches[idx].reservedQuantity || 0;
-  if (nextReserved > nextQty) {
-    throw new Error('Cannot set batch quantity below currently reserved exchange stock');
+  return withLock(`batch:${id}`, async () => {
+    const idx = demoStore.batches.findIndex((b) => b.id === id);
+    if (idx === -1) {
+      const err = new Error(`Batch ${id} not found`);
+      err.status = 404;
+      throw err;
+    }
+    const existing = demoStore.batches[idx];
+    const nextQty =
+      updates.delta !== undefined
+        ? existing.quantity + Number(updates.delta)
+        : updates.quantity !== undefined
+          ? Number(updates.quantity)
+          : existing.quantity;
+    if (Number.isNaN(nextQty) || nextQty < 0) {
+      const err = new Error(`Insufficient batch quantity (available: ${existing.quantity})`);
+      err.status = 400;
+      throw err;
+    }
+
+    const nextReserved =
+      updates.reservedQuantity !== undefined
+        ? Math.max(0, Number(updates.reservedQuantity))
+        : existing.reservedQuantity || 0;
+    if (nextReserved > nextQty) {
+      const err = new Error('Cannot set batch quantity below currently reserved exchange stock');
+      err.status = 400;
+      throw err;
+    }
+
+    const nextMfg = updates.manufacturingDate ?? existing.manufacturingDate;
+    const nextExp = updates.expiryDate ?? existing.expiryDate;
+    if (new Date(nextExp) < new Date(nextMfg)) {
+      const err = new Error('Expiry date cannot precede manufacturing date');
+      err.status = 400;
+      throw err;
+    }
+
+    demoStore.batches[idx] = {
+      ...existing,
+      ...updates,
+      quantity: nextQty,
+      reservedQuantity: nextReserved,
+      manufacturingDate: nextMfg,
+      expiryDate: nextExp,
+    };
+    saveDemoStore(demoStore);
+    return demoStore.batches[idx];
+  });
+}
+
+export async function createConsumptionRecord({
+  phcId,
+  medicineId,
+  logDate,
+  unitsConsumed,
+  isSyntheticDemo = false,
+}) {
+  const qty = Number(unitsConsumed);
+  if (Number.isNaN(qty) || qty < 0) {
+    const err = new Error('unitsConsumed cannot be negative');
+    err.status = 400;
+    throw err;
   }
-  demoStore.batches[idx] = {
-    ...demoStore.batches[idx],
-    ...updates,
-    quantity: nextQty,
-    reservedQuantity: nextReserved,
+
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const { data, error } = await getSupabaseClient()
+      .from('consumption_history')
+      .upsert(
+        {
+          phc_id: phcId,
+          medicine_id: medicineId,
+          log_date: logDate,
+          units_consumed: qty,
+          is_synthetic_demo: Boolean(isSyntheticDemo),
+        },
+        { onConflict: 'phc_id,medicine_id,log_date' }
+      )
+      .select()
+      .single();
+    if (error) throw error;
+    return mapConsumptionRow(data);
+  }
+
+  if (!demoStore.phcs.some((p) => p.id === phcId)) {
+    const err = new Error(`PHC ${phcId} not found`);
+    err.status = 404;
+    throw err;
+  }
+  if (!demoStore.medicines.some((m) => m.id === medicineId)) {
+    const err = new Error(`Medicine ${medicineId} not found`);
+    err.status = 404;
+    throw err;
+  }
+
+  const idx = demoStore.consumptionHistory.findIndex(
+    (c) => c.phcId === phcId && c.medicineId === medicineId && c.logDate === logDate
+  );
+  const entry = {
+    id: idx >= 0 ? demoStore.consumptionHistory[idx].id || `cons-${crypto.randomUUID().slice(0, 8)}` : `cons-${crypto.randomUUID().slice(0, 8)}`,
+    phcId,
+    medicineId,
+    logDate,
+    unitsConsumed: qty,
+    isSyntheticDemo: Boolean(isSyntheticDemo),
   };
+  if (idx >= 0) {
+    demoStore.consumptionHistory[idx] = entry;
+  } else {
+    demoStore.consumptionHistory.push(entry);
+  }
   saveDemoStore(demoStore);
-  return demoStore.batches[idx];
+  return entry;
+}
+
+// =========================================================
+// INTELLIGENCE SYNC & REDISTRIBUTION WORKFLOW
+// =========================================================
+
+export async function syncComputedRecommendations(recommendations = []) {
+  if (!Array.isArray(recommendations) || recommendations.length === 0) return;
+  const nowIso = new Date().toISOString();
+
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const supabase = getSupabaseClient();
+    const { data: existingRows, error: selErr } = await supabase
+      .from('redistribution_recommendations')
+      .select('id, recommendation_key, status');
+    if (selErr && isMissingRelationError(selErr)) return;
+    const existingMap = new Map((existingRows || []).map((r) => [r.recommendation_key, r]));
+    const newRows = recommendations
+      .filter((rec) => !existingMap.has(rec.recommendationKey))
+      .map((rec) => ({
+        recommendation_key: rec.recommendationKey,
+        from_phc_id: rec.fromPhcId,
+        to_phc_id: rec.toPhcId,
+        medicine_id: rec.medicineId,
+        batch_id: rec.batchId || null,
+        batch_number: rec.batchNumber,
+        suggested_quantity: rec.suggestedQuantity,
+        priority: rec.priority || 'High',
+        status: 'pending',
+        rationale: rec.rationale || '',
+      }));
+    if (newRows.length > 0) {
+      await supabase
+        .from('redistribution_recommendations')
+        .upsert(newRows, { onConflict: 'recommendation_key', ignoreDuplicates: true });
+    }
+    return;
+  }
+
+  if (!Array.isArray(demoStore.redistributionRecommendations)) {
+    demoStore.redistributionRecommendations = [];
+  }
+  const existingKeys = new Set(
+    demoStore.redistributionRecommendations.map((r) => r.recommendationKey)
+  );
+  let changed = false;
+  for (const rec of recommendations) {
+    if (!existingKeys.has(rec.recommendationKey)) {
+      demoStore.redistributionRecommendations.push({
+        id: rec.id || crypto.randomUUID(),
+        recommendationKey: rec.recommendationKey,
+        fromPhcId: rec.fromPhcId,
+        toPhcId: rec.toPhcId,
+        medicineId: rec.medicineId,
+        batchId: rec.batchId || null,
+        batchNumber: rec.batchNumber,
+        suggestedQuantity: rec.suggestedQuantity,
+        priority: rec.priority || 'High',
+        status: 'pending',
+        rationale: rec.rationale || '',
+        reviewedBy: null,
+        reviewedAt: null,
+        rejectionReason: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      changed = true;
+    }
+  }
+  if (changed) saveDemoStore(demoStore);
+}
+
+export async function reviewRedistributionRecommendation(
+  idOrKey,
+  { status, reviewerUserId, reason = '', candidateRec = null }
+) {
+  if (!['approved', 'rejected'].includes(status)) {
+    const err = new Error('Review status must be approved or rejected');
+    err.status = 400;
+    throw err;
+  }
+  const nowIso = new Date().toISOString();
+
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const supabase = getSupabaseClient();
+    const { data: foundById } = await supabase
+      .from('redistribution_recommendations')
+      .select('*')
+      .or(`id.eq.${idOrKey},recommendation_key.eq.${idOrKey}`)
+      .maybeSingle();
+
+    let rec = foundById;
+    if (!rec && candidateRec) {
+      const { data: inserted, error: insErr } = await supabase
+        .from('redistribution_recommendations')
+        .upsert(
+          {
+            recommendation_key: candidateRec.recommendationKey,
+            from_phc_id: candidateRec.fromPhcId,
+            to_phc_id: candidateRec.toPhcId,
+            medicine_id: candidateRec.medicineId,
+            batch_id: candidateRec.batchId || null,
+            batch_number: candidateRec.batchNumber,
+            suggested_quantity: candidateRec.suggestedQuantity,
+            priority: candidateRec.priority || 'High',
+            status: 'pending',
+            rationale: candidateRec.rationale || '',
+          },
+          { onConflict: 'recommendation_key' }
+        )
+        .select()
+        .single();
+      if (insErr) throw insErr;
+      rec = inserted;
+    }
+
+    if (!rec) {
+      const err = new Error(`Recommendation ${idOrKey} not found`);
+      err.status = 404;
+      throw err;
+    }
+    if (['executed', 'dismissed'].includes(rec.status)) {
+      const err = new Error(`Cannot ${status} recommendation that is already ${rec.status}`);
+      err.status = 409;
+      throw err;
+    }
+
+    const { data: updated, error: updErr } = await supabase
+      .from('redistribution_recommendations')
+      .update({
+        status,
+        reviewed_by: reviewerUserId,
+        reviewed_at: nowIso,
+        rejection_reason: status === 'rejected' ? reason || 'Rejected by administrator' : '',
+        updated_at: nowIso,
+      })
+      .eq('id', rec.id)
+      .select()
+      .single();
+    if (updErr) throw updErr;
+    return mapRecommendationRow(updated);
+  }
+
+  return withLock(`rec:${idOrKey}`, async () => {
+    if (!Array.isArray(demoStore.redistributionRecommendations)) {
+      demoStore.redistributionRecommendations = [];
+    }
+    let idx = demoStore.redistributionRecommendations.findIndex(
+      (r) => r.id === idOrKey || r.recommendationKey === idOrKey
+    );
+    if (idx === -1 && candidateRec) {
+      demoStore.redistributionRecommendations.push({
+        id: crypto.randomUUID(),
+        recommendationKey: candidateRec.recommendationKey,
+        fromPhcId: candidateRec.fromPhcId,
+        toPhcId: candidateRec.toPhcId,
+        medicineId: candidateRec.medicineId,
+        batchId: candidateRec.batchId || null,
+        batchNumber: candidateRec.batchNumber,
+        suggestedQuantity: candidateRec.suggestedQuantity,
+        priority: candidateRec.priority || 'High',
+        status: 'pending',
+        rationale: candidateRec.rationale || '',
+        reviewedBy: null,
+        reviewedAt: null,
+        rejectionReason: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      idx = demoStore.redistributionRecommendations.length - 1;
+    }
+    if (idx === -1) {
+      const err = new Error(`Recommendation ${idOrKey} not found`);
+      err.status = 404;
+      throw err;
+    }
+    const current = demoStore.redistributionRecommendations[idx];
+    if (['executed', 'dismissed'].includes(current.status)) {
+      const err = new Error(`Cannot ${status} recommendation that is already ${current.status}`);
+      err.status = 409;
+      throw err;
+    }
+    demoStore.redistributionRecommendations[idx] = {
+      ...current,
+      status,
+      reviewedBy: reviewerUserId,
+      reviewedAt: nowIso,
+      rejectionReason: status === 'rejected' ? reason || 'Rejected by administrator' : '',
+      updatedAt: nowIso,
+    };
+    saveDemoStore(demoStore);
+    return demoStore.redistributionRecommendations[idx];
+  });
+}
+
+export async function recordTransferLog({
+  recommendationId = null,
+  recommendationKey,
+  fromPhcId,
+  toPhcId,
+  medicineId,
+  sourceBatchId = null,
+  batchNumber,
+  quantity,
+  status = 'Executed',
+  reason = '',
+  actorUserId = null,
+}) {
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const supabase = getSupabaseClient();
+    const transferTable = await resolveTableName(
+      supabase,
+      'redistribution_transfers',
+      'transfer_logs'
+    );
+    const rowPayload =
+      transferTable === 'redistribution_transfers'
+        ? {
+            recommendation_id: recommendationId,
+            recommendation_key: recommendationKey,
+            from_phc_id: fromPhcId,
+            to_phc_id: toPhcId,
+            medicine_id: medicineId,
+            source_batch_id: sourceBatchId,
+            batch_number: batchNumber,
+            quantity: Number(quantity),
+            status: status === 'Executed' ? 'completed' : status.toLowerCase(),
+            reason,
+            actor_user_id: actorUserId,
+          }
+        : {
+            recommendation_key: recommendationKey,
+            from_phc_id: fromPhcId,
+            to_phc_id: toPhcId,
+            medicine_id: medicineId,
+            batch_number: batchNumber,
+            quantity: Number(quantity),
+            status,
+            reason,
+            actor_user_id: actorUserId,
+          };
+
+    const { data, error } = await supabase
+      .from(transferTable)
+      .insert(rowPayload)
+      .select()
+      .single();
+    if (error) throw error;
+    return mapTransferRow(data);
+  }
+
+  const logEntry = {
+    id: `tr-${crypto.randomUUID().slice(0, 8)}`,
+    recommendationId,
+    recommendationKey,
+    fromPhcId,
+    toPhcId,
+    medicineId,
+    sourceBatchId,
+    batchNumber,
+    quantity: Number(quantity),
+    status,
+    reason,
+    actorUserId,
+    createdAt: new Date().toISOString(),
+  };
+  demoStore.transferLogs.unshift(logEntry);
+  saveDemoStore(demoStore);
+  return logEntry;
 }
 
 // =========================================================
@@ -1241,17 +1913,25 @@ export async function markNotificationRead(id, user) {
 }
 
 export async function markAllNotificationsRead(user) {
+  const isSuperAdmin = String(user.role || '').toLowerCase() === 'super_admin';
   if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    const filter = isSuperAdmin
+      ? `recipient_user_id.eq.${user.id},recipient_phc_id.eq.${user.phcId},recipient_user_id.is.null`
+      : `recipient_user_id.eq.${user.id},recipient_phc_id.eq.${user.phcId}`;
     const { error } = await getSupabaseClient()
       .from('notifications')
       .update({ is_read: true })
-      .or(`recipient_user_id.eq.${user.id},recipient_phc_id.eq.${user.phcId}`);
+      .or(filter);
     if (error) throw error;
     return { ok: true };
   }
 
   for (const n of demoStore.notifications) {
-    if (n.recipientUserId === user.id || n.recipientPhcId === user.phcId) {
+    if (
+      n.recipientUserId === user.id ||
+      n.recipientPhcId === user.phcId ||
+      (isSuperAdmin && !n.recipientUserId)
+    ) {
       n.isRead = true;
     }
   }
@@ -1313,10 +1993,11 @@ export async function addAuditLog({
 }
 
 // =========================================================
-// LEGACY REDISTRIBUTION EXECUTION (PRESERVED & SECURED)
+// REDISTRIBUTION EXECUTION (ATOMIC & IDEMPOTENT)
 // =========================================================
 
 export async function executeRedistributionTransfer({
+  recommendationId = null,
   recommendationKey,
   fromPhcId,
   toPhcId,
@@ -1324,158 +2005,263 @@ export async function executeRedistributionTransfer({
   batchId,
   batchNumber,
   quantity,
-  reason,
+  reason = '',
   actorUserId = null,
 }) {
   const transferQty = Number(quantity);
   if (!transferQty || transferQty <= 0) {
-    throw new Error('Transfer quantity must be positive');
+    const err = new Error('Transfer quantity must be positive');
+    err.status = 400;
+    throw err;
+  }
+  if (fromPhcId === toPhcId) {
+    const err = new Error('Donor and recipient PHCs must be different');
+    err.status = 400;
+    throw err;
   }
 
-  const data = await getAllData();
-  const sourceBatch = data.batches.find(
-    (b) => (batchId && b.id === batchId) || (b.batchNumber === batchNumber && b.phcId === fromPhcId)
-  );
-  if (!sourceBatch) {
-    throw new Error(`Source batch ${batchNumber} at ${fromPhcId} not found`);
-  }
+  const lockKey = `transfer:${recommendationId || recommendationKey || batchId || batchNumber}`;
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const expiry = new Date(sourceBatch.expiryDate);
-  expiry.setHours(0, 0, 0, 0);
-  const daysRemaining = Math.ceil((expiry - today) / 86400000);
-  if (daysRemaining <= 0) {
-    throw new Error('Cannot transfer expired medicine batches');
-  }
-
-  const availableUnreserved = sourceBatch.quantity - (sourceBatch.reservedQuantity || 0);
-  if (availableUnreserved < transferQty) {
-    throw new Error(
-      `Insufficient unreserved stock in batch ${sourceBatch.batchNumber} (${availableUnreserved} available)`
+  return withLock(lockKey, async () => {
+    const data = await getAllData();
+    const recRecord = (data.redistributionRecommendations || []).find(
+      (r) =>
+        (recommendationId && r.id === recommendationId) ||
+        (recommendationKey && r.recommendationKey === recommendationKey)
     );
-  }
 
-  const newSourceQty = sourceBatch.quantity - transferQty;
-  const destBatchNumber = `${sourceBatch.batchNumber}-TR-${toPhcId.replace('PHC-', '')}`;
-
-  if (activeDataSource === 'supabase' && getSupabaseClient()) {
-    const supabase = getSupabaseClient();
-    const { error: updErr } = await supabase
-      .from('batches')
-      .update({ quantity: newSourceQty, updated_at: new Date().toISOString() })
-      .eq('id', sourceBatch.id);
-    if (updErr) throw updErr;
-
-    const existingDest = data.batches.find(
-      (b) => b.phcId === toPhcId && b.batchNumber === destBatchNumber
-    );
-    if (existingDest) {
-      await supabase
-        .from('batches')
-        .update({ quantity: existingDest.quantity + transferQty, updated_at: new Date().toISOString() })
-        .eq('id', existingDest.id);
-    } else {
-      await supabase.from('batches').insert({
-        batch_number: destBatchNumber,
-        phc_id: toPhcId,
-        medicine_id: medicineId,
-        quantity: transferQty,
-        reserved_quantity: 0,
-        manufacturing_date: sourceBatch.manufacturingDate,
-        expiry_date: sourceBatch.expiryDate,
-      });
+    if (recRecord?.status === 'executed') {
+      const err = new Error(
+        `Duplicate transfer blocked: recommendation ${recRecord.recommendationKey} already executed`
+      );
+      err.status = 409;
+      throw err;
+    }
+    if (recRecord && ['rejected', 'dismissed'].includes(recRecord.status)) {
+      const err = new Error(
+        `Cannot execute recommendation ${recRecord.recommendationKey} because it was ${recRecord.status}`
+      );
+      err.status = 409;
+      throw err;
     }
 
-    const { data: logRow, error: logErr } = await supabase
-      .from('transfer_logs')
-      .insert({
-        recommendation_key: recommendationKey,
-        from_phc_id: fromPhcId,
-        to_phc_id: toPhcId,
-        medicine_id: medicineId,
-        batch_number: sourceBatch.batchNumber,
+    if (
+      recommendationKey &&
+      (data.transferLogs || []).some(
+        (t) =>
+          t.recommendationKey === recommendationKey &&
+          ['Executed', 'completed'].includes(t.status)
+      )
+    ) {
+      const err = new Error(`Duplicate transfer blocked for key ${recommendationKey}`);
+      err.status = 409;
+      throw err;
+    }
+
+    const sourceBatch = data.batches.find(
+      (b) => (batchId && b.id === batchId) || (b.batchNumber === batchNumber && b.phcId === fromPhcId)
+    );
+    if (!sourceBatch) {
+      const err = new Error(`Source batch ${batchNumber || batchId} at ${fromPhcId} not found`);
+      err.status = 404;
+      throw err;
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const expiry = new Date(sourceBatch.expiryDate);
+    expiry.setHours(0, 0, 0, 0);
+    const daysRemaining = Math.ceil((expiry - today) / 86400000);
+    if (daysRemaining <= 0) {
+      const err = new Error('Cannot transfer expired medicine batches');
+      err.status = 400;
+      throw err;
+    }
+
+    const availableUnreserved = sourceBatch.quantity - (sourceBatch.reservedQuantity || 0);
+    if (availableUnreserved < transferQty) {
+      const err = new Error(
+        `Insufficient unreserved stock in batch ${sourceBatch.batchNumber} (${availableUnreserved} available)`
+      );
+      err.status = 400;
+      throw err;
+    }
+
+    const newSourceQty = sourceBatch.quantity - transferQty;
+    const destBatchNumber = `${sourceBatch.batchNumber}-TR-${toPhcId.replace('PHC-', '')}`;
+    const effKey = recommendationKey || `${sourceBatch.batchNumber}::${fromPhcId}::${toPhcId}`;
+
+    let logEntry;
+    if (activeDataSource === 'supabase' && getSupabaseClient()) {
+      const supabase = getSupabaseClient();
+      const batchTable = await resolveTableName(supabase, 'medicine_batches', 'batches');
+      if (batchTable === 'medicine_batches') {
+        const { data: rpcRow, error: rpcErr } = await supabase.rpc(
+          'execute_redistribution_transfer_atomic',
+          {
+            p_recommendation_id: recRecord?.id || recommendationId || null,
+            p_recommendation_key: effKey,
+            p_from_phc_id: fromPhcId,
+            p_to_phc_id: toPhcId,
+            p_medicine_id: medicineId,
+            p_batch_id: sourceBatch.id,
+            p_quantity: transferQty,
+            p_reason: reason || '',
+            p_actor_user_id: actorUserId,
+          }
+        );
+        if (!rpcErr && rpcRow) {
+          logEntry = mapTransferRow(rpcRow);
+        } else if (rpcErr && !isMissingRelationError(rpcErr)) {
+          const err = new Error(rpcErr.message);
+          err.status = rpcErr.message.includes('Duplicate') ? 409 : 400;
+          throw err;
+        }
+      }
+
+      if (!logEntry) {
+        const { error: updErr } = await supabase
+          .from(batchTable)
+          .update({ quantity: newSourceQty, updated_at: new Date().toISOString() })
+          .eq('id', sourceBatch.id);
+        if (updErr) throw updErr;
+
+        const existingDest = data.batches.find(
+          (b) => b.phcId === toPhcId && b.batchNumber === destBatchNumber
+        );
+        if (existingDest) {
+          await supabase
+            .from(batchTable)
+            .update({ quantity: existingDest.quantity + transferQty, updated_at: new Date().toISOString() })
+            .eq('id', existingDest.id);
+        } else {
+          await supabase.from(batchTable).insert({
+            batch_number: destBatchNumber,
+            phc_id: toPhcId,
+            medicine_id: medicineId,
+            quantity: transferQty,
+            reserved_quantity: 0,
+            manufacturing_date: sourceBatch.manufacturingDate,
+            expiry_date: sourceBatch.expiryDate,
+          });
+        }
+
+        if (recRecord?.id) {
+          await supabase
+            .from('redistribution_recommendations')
+            .update({ status: 'executed', updated_at: new Date().toISOString() })
+            .eq('id', recRecord.id);
+        }
+
+        logEntry = await recordTransferLog({
+          recommendationId: recRecord?.id || recommendationId || null,
+          recommendationKey: effKey,
+          fromPhcId,
+          toPhcId,
+          medicineId,
+          sourceBatchId: sourceBatch.id,
+          batchNumber: sourceBatch.batchNumber,
+          quantity: transferQty,
+          status: 'Executed',
+          reason,
+          actorUserId,
+        });
+      }
+    } else {
+      const liveBatch = demoStore.batches.find((b) => b.id === sourceBatch.id);
+      liveBatch.quantity = newSourceQty;
+      const existingDest = demoStore.batches.find(
+        (b) => b.phcId === toPhcId && b.batchNumber === destBatchNumber
+      );
+      if (existingDest) {
+        existingDest.quantity += transferQty;
+      } else {
+        demoStore.batches.push({
+          id: `b-${crypto.randomUUID().slice(0, 8)}`,
+          batchNumber: destBatchNumber,
+          phcId: toPhcId,
+          medicineId,
+          quantity: transferQty,
+          reservedQuantity: 0,
+          manufacturingDate: sourceBatch.manufacturingDate,
+          expiryDate: sourceBatch.expiryDate,
+        });
+      }
+
+      if (!Array.isArray(demoStore.redistributionRecommendations)) {
+        demoStore.redistributionRecommendations = [];
+      }
+      const rIdx = demoStore.redistributionRecommendations.findIndex(
+        (r) => r.id === recRecord?.id || r.recommendationKey === effKey
+      );
+      if (rIdx >= 0) {
+        demoStore.redistributionRecommendations[rIdx].status = 'executed';
+        demoStore.redistributionRecommendations[rIdx].updatedAt = new Date().toISOString();
+      }
+
+      logEntry = await recordTransferLog({
+        recommendationId: recRecord?.id || recommendationId || null,
+        recommendationKey: effKey,
+        fromPhcId,
+        toPhcId,
+        medicineId,
+        sourceBatchId: sourceBatch.id,
+        batchNumber: sourceBatch.batchNumber,
         quantity: transferQty,
         status: 'Executed',
         reason,
-        actor_user_id: actorUserId,
-      })
-      .select()
-      .single();
-    if (logErr) throw logErr;
-    return mapTransferRow(logRow);
-  }
+        actorUserId,
+      });
+    }
 
-  const liveBatch = demoStore.batches.find((b) => b.id === sourceBatch.id);
-  liveBatch.quantity = newSourceQty;
-  const existingDest = demoStore.batches.find(
-    (b) => b.phcId === toPhcId && b.batchNumber === destBatchNumber
-  );
-  if (existingDest) {
-    existingDest.quantity += transferQty;
-  } else {
-    demoStore.batches.push({
-      id: `b-${crypto.randomUUID().slice(0, 8)}`,
-      batchNumber: destBatchNumber,
-      phcId: toPhcId,
-      medicineId,
-      quantity: transferQty,
-      reservedQuantity: 0,
-      manufacturingDate: sourceBatch.manufacturingDate,
-      expiryDate: sourceBatch.expiryDate,
+    const medName = data.medicines.find((m) => m.id === medicineId)?.name || medicineId;
+    await createNotification({
+      recipientPhcId: fromPhcId,
+      senderPhcId: toPhcId,
+      title: `Stock Transfer Dispatched: ${medName}`,
+      message: `${transferQty} units from batch ${sourceBatch.batchNumber} transferred from ${fromPhcId} to ${toPhcId}.`,
+      notificationType: 'REDISTRIBUTION_COMPLETED',
     });
-  }
+    await createNotification({
+      recipientPhcId: toPhcId,
+      senderPhcId: fromPhcId,
+      title: `Incoming Stock Credited: ${medName}`,
+      message: `${transferQty} units from batch ${sourceBatch.batchNumber} credited to ${toPhcId} from ${fromPhcId}.`,
+      notificationType: 'REDISTRIBUTION_COMPLETED',
+    });
 
-  const logEntry = {
-    id: `tr-${crypto.randomUUID().slice(0, 8)}`,
-    recommendationKey,
-    fromPhcId,
-    toPhcId,
-    medicineId,
-    batchNumber: sourceBatch.batchNumber,
-    quantity: transferQty,
-    status: 'Executed',
-    reason,
-    actorUserId,
-    createdAt: new Date().toISOString(),
-  };
-  demoStore.transferLogs.unshift(logEntry);
-  saveDemoStore(demoStore);
-  return logEntry;
+    return logEntry;
+  });
 }
 
 export async function dismissRedistributionRecommendation({
+  recommendationId = null,
   recommendationKey,
   fromPhcId,
   toPhcId,
   medicineId,
   batchNumber,
   quantity,
-  reason,
+  reason = 'Dismissed by administrator',
   actorUserId = null,
 }) {
-  if (activeDataSource === 'supabase' && getSupabaseClient()) {
-    const { data, error } = await getSupabaseClient()
-      .from('transfer_logs')
-      .insert({
-        recommendation_key: recommendationKey,
-        from_phc_id: fromPhcId,
-        to_phc_id: toPhcId,
-        medicine_id: medicineId,
-        batch_number: batchNumber,
-        quantity: Number(quantity) || 1,
-        status: 'Dismissed',
-        reason,
-        actor_user_id: actorUserId,
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    return mapTransferRow(data);
+  if (activeDataSource === 'supabase' && getSupabaseClient() && recommendationKey) {
+    await getSupabaseClient()
+      .from('redistribution_recommendations')
+      .update({ status: 'dismissed', updated_at: new Date().toISOString() })
+      .eq('recommendation_key', recommendationKey);
+  } else if (recommendationKey && Array.isArray(demoStore.redistributionRecommendations)) {
+    const rIdx = demoStore.redistributionRecommendations.findIndex(
+      (r) => r.id === recommendationId || r.recommendationKey === recommendationKey
+    );
+    if (rIdx >= 0) {
+      demoStore.redistributionRecommendations[rIdx].status = 'dismissed';
+      demoStore.redistributionRecommendations[rIdx].updatedAt = new Date().toISOString();
+    }
   }
 
-  const logEntry = {
-    id: `tr-${crypto.randomUUID().slice(0, 8)}`,
+  return recordTransferLog({
+    recommendationId,
     recommendationKey,
     fromPhcId,
     toPhcId,
@@ -1485,9 +2271,5 @@ export async function dismissRedistributionRecommendation({
     status: 'Dismissed',
     reason,
     actorUserId,
-    createdAt: new Date().toISOString(),
-  };
-  demoStore.transferLogs.unshift(logEntry);
-  saveDemoStore(demoStore);
-  return logEntry;
+  });
 }

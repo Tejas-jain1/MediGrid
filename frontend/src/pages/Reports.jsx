@@ -8,6 +8,7 @@ export default function Reports({ refreshKey }) {
   const { user } = useAuth();
   const [exchanges, setExchanges] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -20,7 +21,9 @@ export default function Reports({ refreshKey }) {
       .then(([exRes, audRes]) => {
         setExchanges(exRes.transferLogs || []);
         if (audRes) setAuditLogs(audRes.auditLogs || []);
+        setError('');
       })
+      .catch((err) => setError(err.message || 'Failed to load audit reports'))
       .finally(() => setLoading(false));
   }, [user?.role, refreshKey]);
 
@@ -34,6 +37,12 @@ export default function Reports({ refreshKey }) {
           Verified transfer logs and administrative action audit records scoped to your authorization
         </p>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-200">
+          {error}
+        </div>
+      )}
 
       {/* Transfer Logs */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">

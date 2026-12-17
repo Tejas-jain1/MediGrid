@@ -10,11 +10,8 @@ import {
   createBatch,
   createNotification,
   addAuditLog,
-  getDemoStoreMutable,
-  persistDemoChanges,
-  getDataSourceStatus,
+  recordTransferLog,
 } from '../db/repository.js';
-import { getSupabaseClient } from '../db/supabase.js';
 import { calculateDaysRemaining } from './expiryService.js';
 
 // In-process async mutex to serialize reservation & dispatch mutations safely
@@ -668,36 +665,18 @@ export async function confirmReceipt({ exchangeId, user }) {
       await updateMatchRecord(ex.matchId, { status: 'COMPLETED' });
     }
 
-    const { dataSource } = getDataSourceStatus();
-    if (dataSource === 'supabase' && getSupabaseClient()) {
-      await getSupabaseClient().from('transfer_logs').insert({
-        recommendation_key: `EXCHANGE-${ex.id}`,
-        from_phc_id: ex.sellerPhcId,
-        to_phc_id: ex.buyerPhcId,
-        medicine_id: ex.medicineId,
-        batch_number: batch.batchNumber,
-        quantity: transferQty,
-        status: 'Executed',
-        reason: `Exchange ${ex.id} completed for requirement ${req.id}`,
-        actor_user_id: user.id,
-      });
-    } else {
-      const store = getDemoStoreMutable();
-      store.transferLogs.unshift({
-        id: `tr-${crypto.randomUUID().slice(0, 8)}`,
-        recommendationKey: `EXCHANGE-${ex.id}`,
-        fromPhcId: ex.sellerPhcId,
-        toPhcId: ex.buyerPhcId,
-        medicineId: ex.medicineId,
-        batchNumber: batch.batchNumber,
-        quantity: transferQty,
-        status: 'Executed',
-        reason: `Exchange ${ex.id} completed for requirement ${req.id}`,
-        actorUserId: user.id,
-        createdAt: nowIso,
-      });
-      persistDemoChanges();
-    }
+    await recordTransferLog({
+      recommendationKey: `EXCHANGE-${ex.id}`,
+      fromPhcId: ex.sellerPhcId,
+      toPhcId: ex.buyerPhcId,
+      medicineId: ex.medicineId,
+      sourceBatchId: batch.id,
+      batchNumber: batch.batchNumber,
+      quantity: transferQty,
+      status: 'Executed',
+      reason: `Exchange ${ex.id} completed for requirement ${req.id}`,
+      actorUserId: user.id,
+    });
 
     const buyerPhc = data.phcs.find((p) => p.id === ex.buyerPhcId);
     const sellerPhc = data.phcs.find((p) => p.id === ex.sellerPhcId);

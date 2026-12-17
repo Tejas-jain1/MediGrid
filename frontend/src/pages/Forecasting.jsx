@@ -21,6 +21,7 @@ export default function Forecasting({ scenario, refreshKey, onDataSource }) {
   const [riskFilter, setRiskFilter] = useState('ALL');
   const [selectedKey, setSelectedKey] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [aiModal, setAiModal] = useState({ open: false, loading: false, insight: null, error: '' });
 
   useEffect(() => {
@@ -29,11 +30,13 @@ export default function Forecasting({ scenario, refreshKey, onDataSource }) {
       .getForecasts(scenario)
       .then((res) => {
         setData(res);
+        setError('');
         onDataSource?.(res.dataSource);
         if (res.forecasts.length > 0 && !selectedKey) {
           setSelectedKey(res.forecasts[0].key);
         }
       })
+      .catch((err) => setError(err.message || 'Failed to load forecasts'))
       .finally(() => setLoading(false));
   }, [scenario, refreshKey, onDataSource]);
 
@@ -51,6 +54,14 @@ export default function Forecasting({ scenario, refreshKey, onDataSource }) {
     return (
       <div className="flex h-64 items-center justify-center rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-200">
+        {error}
       </div>
     );
   }

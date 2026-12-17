@@ -25,6 +25,14 @@ import {
   normalizeApprovalStatus,
   normalizeUserRecord,
 } from '../middleware/auth.js';
+import { authLimiter } from '../middleware/rateLimiter.js';
+import { validateBody } from '../middleware/validate.js';
+import {
+  registerSchema,
+  loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+} from '../validators/schemas.js';
 
 const router = express.Router();
 
@@ -54,7 +62,7 @@ router.get('/demo-accounts', async (req, res, next) => {
   }
 });
 
-router.post('/register', async (req, res, next) => {
+router.post('/register', authLimiter, validateBody(registerSchema), async (req, res, next) => {
   try {
     const {
       fullName,
@@ -193,7 +201,7 @@ router.post('/register', async (req, res, next) => {
   }
 });
 
-router.post('/login', async (req, res, next) => {
+router.post('/login', authLimiter, validateBody(loginSchema), async (req, res, next) => {
   try {
     const { email, password, rememberMe } = req.body;
     if (!email || !password) {
@@ -293,7 +301,7 @@ router.post('/logout', authenticateUser, async (req, res, next) => {
   }
 });
 
-router.post('/forgot-password', async (req, res, next) => {
+router.post('/forgot-password', authLimiter, validateBody(forgotPasswordSchema), async (req, res, next) => {
   try {
     const { email } = req.body;
     if (!email) return res.status(400).json({ error: 'Email address is required.' });
@@ -328,7 +336,7 @@ router.post('/forgot-password', async (req, res, next) => {
   }
 });
 
-router.post('/reset-password', async (req, res, next) => {
+router.post('/reset-password', authLimiter, validateBody(resetPasswordSchema), async (req, res, next) => {
   try {
     const { token, newPassword, confirmPassword } = req.body;
     if (!token || !newPassword) {

@@ -1,21 +1,13 @@
 import express from 'express';
-import { generateInventoryExplanation } from '../services/geminiService.js';
+import { explainInventory } from '../controllers/aiController.js';
 import { requireAuth } from '../middleware/auth.js';
+import { aiLimiter } from '../middleware/rateLimiter.js';
+import { validateBody } from '../middleware/validate.js';
+import { aiExplainSchema } from '../validators/schemas.js';
 
 const router = express.Router();
 router.use(requireAuth);
 
-router.post('/explain', async (req, res, next) => {
-  try {
-    const { contextType, payload } = req.body;
-    if (!contextType || !payload) {
-      return res.status(400).json({ error: 'contextType and payload are required' });
-    }
-    const result = await generateInventoryExplanation(contextType, payload);
-    res.json(result);
-  } catch (err) {
-    next(err);
-  }
-});
+router.post('/explain', aiLimiter, validateBody(aiExplainSchema), explainInventory);
 
 export default router;

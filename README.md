@@ -43,9 +43,11 @@ Copy `.env.example` or `backend/.env.example` to `backend/.env` (and root `.env`
 PORT=5000
 NODE_ENV=development
 FRONTEND_ORIGIN=http://localhost:5173
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:5174
+REQUIRE_SUPABASE=false
 SESSION_SECRET=medigrid-dev-session-secret-change-me
 
-# Supabase (Optional — leave blank for Shared Persistent Demo Store)
+# Supabase (Optional — leave blank for Explicit Demo Mode)
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
@@ -61,14 +63,35 @@ GEMINI_MODEL=gemini-2.5-flash
 
 ---
 
+## Backend Architecture & API Endpoints
+
+- **Controllers (`backend/src/controllers/`)**: `dashboardController`, `phcController`, `medicineController`, `batchController`, `expiryController`, `forecastController`, `redistributionController`, `notificationController`, `aiController`.
+- **Services (`backend/src/services/`)**: `expiryService` (Expired / Critical <=30d / Warning 31-60d / Safe >60d), `forecastService` (7-day moving average + baseline/dengue/malaria/monsoon + zero-consumption & insufficient-history handling), `redistributionService`, `matchingService`, `exchangeService`, `geminiService` (grounded on DB-verified facts only).
+- **Security Middleware (`backend/src/middleware/`)**: `authenticateUser`, `requireApprovedUser`, `requireRole` (`super_admin`, `phc_admin`, `inventory_manager`/`phc_staff`), `validateBody` (Zod schemas), and `apiLimiter` / `authLimiter` / `aiLimiter` (`express-rate-limit`), plus 100KB JSON body cap and strict CORS allowlist.
+
+### Core Production REST Endpoints
+
+- **Auth & Users**: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `GET /api/users/pending`, `POST /api/users/:id/approve|reject|suspend|reactivate`
+- **Dashboard**: `GET /api/dashboard`, `GET /api/dashboard/stats`, `GET /api/dashboard/alerts`, `GET /api/dashboard/stock-summary`
+- **PHC Management**: `GET /api/phcs`, `GET /api/phcs/:id`, `GET /api/phcs/:id/inventory`, `POST /api/phcs`, `PATCH /api/phcs/:id`, `DELETE /api/phcs/:id`
+- **Medicines & Batches**: `GET /api/medicines`, `GET /api/medicines/:id`, `POST /api/medicines`, `PATCH /api/medicines/:id`, `DELETE /api/medicines/:id`, `GET /api/batches`, `GET /api/batches/expiry`, `GET /api/batches/:id`, `POST /api/batches`, `PATCH /api/batches/:id` (supports atomic `delta` stock adjustment)
+- **Expiry, Consumption & Forecasts**: `GET /api/expiry`, `GET /api/expiry/summary`, `GET /api/expiry/:batchId`, `GET /api/consumption`, `POST /api/consumption`, `GET /api/forecasts`, `GET /api/forecasts/:phcId/:medicineId`
+- **Redistribution & Exchange**: `GET /api/redistributions`, `POST /api/redistributions/recommend`, `POST /api/redistributions/:id/approve`, `POST /api/redistributions/:id/reject`, `POST /api/redistributions/:id/execute`, `GET /api/redistributions/history`, plus `POST /api/redistributions/execute` & `POST /api/redistributions/dismiss`
+- **Notifications & AI**: `GET /api/notifications`, `GET /api/notifications/stream`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`, `POST /api/ai/explain`
+
+---
+
 ## Supabase Configuration & Migrations
 
 1. Create a Supabase project and open the **SQL Editor**.
-2. Run the full schema and seed script in [supabase/schema.sql](file:///c:/Users/ADMIN/OneDrive/Desktop/delulu/supabase/schema.sql).
-   - Creates/updates: `phcs`, `medicines`, `batches`, `consumption_history`, `transfer_logs`, `profiles`, `phc_users`, `user_approvals`, `medicine_requirements`, `surplus_offers`, `medicine_matches`, `exchange_connections`, `notifications`, `audit_logs`.
-   - Enables Supabase Realtime on `notifications` and `exchange_connections` and configures Row Level Security (RLS) policies.
-3. Populate `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` in `backend/.env`, and `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` in `frontend/.env`.
-4. Never expose `SUPABASE_SERVICE_ROLE_KEY` or `GEMINI_API_KEY` in frontend code.
+2. Run [supabase/migrations/001_production_schema.sql](./supabase/migrations/001_production_schema.sql) (also mirrored with initial PHC/medicine seeds in [supabase/schema.sql](./supabase/schema.sql)).
+   - Creates relational tables with UUID primary keys, constraints, indexes, `set_updated_at()` triggers, atomic PostgreSQL RPC functions (`adjust_batch_stock_atomic`, `execute_redistribution_transfer_atomic`), Row Level Security (RLS), and Realtime publications (`notifications`, `inventory_alerts`, `redistribution_transfers`).
+3. Populate `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `GEMINI_API_KEY` in Vercel / `backend/.env`, plus `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` in frontend env.
+4. Seed synthetic PHCs, medicines, batches, and 14-day consumption logs into live Supabase:
+   ```bash
+   npm --prefix backend run seed:supabase
+   ```
+5. Never expose `SUPABASE_SERVICE_ROLE_KEY` or `GEMINI_API_KEY` in frontend code or `VITE_*` variables.
 
 ---
 
@@ -103,11 +126,13 @@ When `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` are co
 
 ---
 
-## Running Locally
+## Running Locally & Running Tests
 
 ```bash
 npm install
 npm run install:all
+npm --prefix backend test
+npm run build
 npm run dev
 ```
 
