@@ -10,7 +10,6 @@ import {
   ShieldCheck,
   Sparkles,
   AlertCircle,
-  FlaskConical,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -142,22 +141,15 @@ export default function Login() {
 
         {/* Right Form Panel */}
         <div className="p-7 sm:p-9 lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-                {adminModeHint ? 'Administrator Sign In' : 'Sign in to MediGrid'}
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {adminModeHint
-                  ? 'Sign in with your Super Admin credentials to manage approvals & PHCs'
-                  : 'Enter your Super Admin, PHC Admin, or Pharmacist credentials'}
-              </p>
-            </div>
-            {demoAccounts.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold uppercase text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                <FlaskConical className="h-3 w-3" /> Demo Auth Mode
-              </span>
-            )}
+          <div>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              {adminModeHint ? 'Administrator Sign In' : 'Sign in to MediGrid'}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {adminModeHint
+                ? 'Sign in with your Super Admin credentials to manage approvals & PHCs'
+                : 'Enter your Super Admin, PHC Admin, or Pharmacist credentials'}
+            </p>
           </div>
 
           {adminModeHint && (
