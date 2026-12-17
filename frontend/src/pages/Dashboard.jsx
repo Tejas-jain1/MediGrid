@@ -47,7 +47,7 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
     let cancelled = false;
     setLoading(true);
     const promises = [api.getDashboard(scenario)];
-    if (user?.role === 'DISTRICT_ADMIN') {
+    if (user?.role === 'super_admin') {
       promises.push(api.getPendingUsers());
     }
 
@@ -100,7 +100,8 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
   if (!data) return null;
 
   const { kpis, exchangeMetrics } = data;
-  const isDistrictAdmin = user?.role === 'DISTRICT_ADMIN';
+  const isSuperAdmin = user?.role === 'super_admin';
+  const isDistrictAdmin = isSuperAdmin;
 
   return (
     <div className="space-y-6">
@@ -199,7 +200,7 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
                 </h2>
               </div>
               <Link
-                to="/users"
+                to="/admin/users"
                 className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
               >
                 Manage All <ArrowRight className="h-3.5 w-3.5" />
@@ -223,7 +224,7 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
                       </div>
                     </div>
                     <Link
-                      to="/users"
+                      to="/admin/users"
                       className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
                     >
                       <ShieldCheck className="h-3 w-3" /> Review

@@ -7,7 +7,7 @@ import {
 } from '../db/repository.js';
 import { buildForecasts } from '../services/forecastService.js';
 import { buildRedistributionRecommendations } from '../services/redistributionService.js';
-import { requireAuth, canAccessPhc } from '../middleware/auth.js';
+import { requireAuth, canAccessPhc, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -18,15 +18,10 @@ router.get('/', async (req, res, next) => {
     const data = await getAllData();
     const forecastResult = buildForecasts(data, scenario);
     const result = buildRedistributionRecommendations(data, forecastResult);
-    const phcMap = new Map(data.phcs.map((p) => [p.id, p]));
+    const isSuperAdmin = normalizeRole(req.user.role) === 'super_admin';
 
     const inScope = (fromId, toId) => {
-      if (req.user.role === 'DISTRICT_ADMIN') {
-        const dFrom = phcMap.get(fromId)?.district?.toLowerCase();
-        const dTo = phcMap.get(toId)?.district?.toLowerCase();
-        const myD = req.user.district.toLowerCase();
-        return dFrom === myD || dTo === myD;
-      }
+      if (isSuperAdmin) return true;
       return fromId === req.user.phcId || toId === req.user.phcId;
     };
 
@@ -50,16 +45,13 @@ router.get('/', async (req, res, next) => {
 
 router.post('/execute', async (req, res) => {
   try {
-    const data = await getAllData();
-    const fromPhc = data.phcs.find((p) => p.id === req.body.fromPhcId);
-    const toPhc = data.phcs.find((p) => p.id === req.body.toPhcId);
     const authorized =
-      canAccessPhc(req.user, req.body.fromPhcId, fromPhc?.district) ||
-      canAccessPhc(req.user, req.body.toPhcId, toPhc?.district);
+      canAccessPhc(req.user, req.body.fromPhcId) ||
+      canAccessPhc(req.user, req.body.toPhcId);
 
     if (!authorized) {
       return res.status(403).json({
-        error: 'Forbidden: You can only execute transfers involving your authorized PHC or district.',
+        error: 'Forbidden: You can only execute transfers involving your authorized PHC.',
       });
     }
 

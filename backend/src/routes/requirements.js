@@ -7,7 +7,7 @@ import {
 } from '../db/repository.js';
 import { calculateDaysRemaining } from '../services/expiryService.js';
 import { runMatchingForRequirement } from '../services/matchingService.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -17,20 +17,8 @@ router.get('/', async (req, res, next) => {
     const data = await getAllData();
     let list = data.requirements;
 
-    if (req.user.role === 'DISTRICT_ADMIN') {
-      list = list.filter(
-        (r) =>
-          r.district.toLowerCase() === req.user.district.toLowerCase() ||
-          data.matches.some(
-            (m) =>
-              m.requirementId === r.id &&
-              data.phcs.some(
-                (p) =>
-                  p.id === m.sellerPhcId &&
-                  p.district.toLowerCase() === req.user.district.toLowerCase()
-              )
-          )
-      );
+    if (normalizeRole(req.user.role) === 'super_admin') {
+      // Super Admin can view all requirements across the grid
     } else if (req.query.scope === 'mine') {
       list = list.filter((r) => r.phcId === req.user.phcId);
     } else {
@@ -142,7 +130,7 @@ router.patch('/:id', async (req, res, next) => {
     const existing = data.requirements.find((r) => r.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'Requirement not found.' });
 
-    if (existing.phcId !== req.user.phcId && req.user.role !== 'DISTRICT_ADMIN') {
+    if (existing.phcId !== req.user.phcId && normalizeRole(req.user.role) !== 'super_admin') {
       return res.status(403).json({ error: 'Cannot modify another PHC requirement.' });
     }
 
@@ -175,7 +163,7 @@ router.post('/:id/cancel', async (req, res, next) => {
     const existing = data.requirements.find((r) => r.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'Requirement not found.' });
 
-    if (existing.phcId !== req.user.phcId && req.user.role !== 'DISTRICT_ADMIN') {
+    if (existing.phcId !== req.user.phcId && normalizeRole(req.user.role) !== 'super_admin') {
       return res.status(403).json({ error: 'Cannot cancel another PHC requirement.' });
     }
 

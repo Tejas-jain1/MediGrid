@@ -174,6 +174,7 @@ export default function Inventory({ scenario, refreshKey, triggerRefresh, onData
           </p>
         </div>
 
+        { (user?.role === 'super_admin' || user?.role === 'phc_admin') && (
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setShowMedForm(true)}
@@ -190,6 +191,7 @@ export default function Inventory({ scenario, refreshKey, triggerRefresh, onData
             Add Batch Stock
           </button>
         </div>
+        )}
       </div>
 
       {feedback && (
@@ -348,6 +350,7 @@ export default function Inventory({ scenario, refreshKey, triggerRefresh, onData
                       <StatusBadge status={b.alertLevel} />
                     </td>
                     <td className="px-4 py-3">
+                      {(user?.role === 'super_admin' || user?.role === 'phc_admin') ? (
                       <button
                         onClick={() => {
                           setEditingBatchId(b.id);
@@ -358,6 +361,9 @@ export default function Inventory({ scenario, refreshKey, triggerRefresh, onData
                         <Pencil className="h-3 w-3" />
                         Update Qty
                       </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Read-only</span>
+                      )}
                     </td>
                   </tr>
                 ))}

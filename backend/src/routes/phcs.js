@@ -4,9 +4,27 @@ import { buildForecasts } from '../services/forecastService.js';
 import { buildExpiryReport } from '../services/expiryService.js';
 import { buildDashboardOverview } from '../services/dashboardService.js';
 import { buildRedistributionRecommendations } from '../services/redistributionService.js';
-import { requireAuth, canAccessPhc } from '../middleware/auth.js';
+import { requireAuth, canAccessPhc, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
+
+// Public PHC directory (ID, name, district, state only) for the Registration dropdown
+router.get('/public', async (req, res, next) => {
+  try {
+    const rawData = await getAllData();
+    res.json({
+      phcs: rawData.phcs.map((p) => ({
+        id: p.id,
+        name: p.name,
+        district: p.district,
+        state: p.state,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.use(requireAuth);
 
 router.get('/', async (req, res, next) => {
@@ -14,13 +32,10 @@ router.get('/', async (req, res, next) => {
     const scenario = req.query.scenario || 'baseline';
     const rawData = await getAllData();
 
-    // Enforce strict PHC/District visibility for private inventory summaries
-    const allowedPhcs =
-      req.user.role === 'DISTRICT_ADMIN'
-        ? rawData.phcs.filter(
-            (p) => p.district.toLowerCase() === req.user.district.toLowerCase()
-          )
-        : rawData.phcs.filter((p) => p.id === req.user.phcId);
+    const isSuperAdmin = normalizeRole(req.user.role) === 'super_admin';
+    const allowedPhcs = isSuperAdmin
+      ? rawData.phcs
+      : rawData.phcs.filter((p) => p.id === req.user.phcId);
 
     const allowedIds = new Set(allowedPhcs.map((p) => p.id));
     const scopedData = {
@@ -59,8 +74,7 @@ router.get('/:id', async (req, res, next) => {
       return res.status(404).json({ error: `PHC ${req.params.id} not found` });
     }
 
-    // Strict IDOR protection: verify user belongs to this PHC or is District Admin for this district
-    if (!canAccessPhc(req.user, phc.id, phc.district)) {
+    if (!canAccessPhc(req.user, phc.id)) {
       return res.status(403).json({
         error: `Forbidden: You are not authorized to access private inventory for ${phc.name} (${phc.id}).`,
       });

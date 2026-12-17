@@ -1,6 +1,6 @@
 -- MediGrid 2.0 Supabase PostgreSQL Schema
--- Includes Authentication Profiles, RBAC, Requirements, Surplus Offers,
--- Smart Matching, Exchange Workflow, Real-Time Notifications, Approvals & Audit Logs
+-- Safe, idempotent migration preserving all existing MediGrid inventory, expiry,
+-- forecasting, redistribution, exchange, and notification tables.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
@@ -83,42 +83,64 @@ CREATE TABLE IF NOT EXISTS transfer_logs (
 );
 
 -- =========================================================
--- 2. AUTHENTICATION, PROFILES & USER APPROVAL TABLES
+-- 2. AUTHENTICATION, PROFILES & SUPER ADMIN AUDIT TABLES
 -- =========================================================
 
 CREATE TABLE IF NOT EXISTS profiles (
-  id UUID PRIMARY KEY, -- Matches auth.users(id) when using Supabase Auth
+  id UUID PRIMARY KEY, -- References auth.users(id) when using Supabase Auth
   full_name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
-  mobile TEXT NOT NULL,
-  designation TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN')),
+  mobile TEXT DEFAULT '',
+  designation TEXT DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'phc_staff'
+    CHECK (role IN ('super_admin', 'phc_admin', 'phc_staff')),
+  requested_role TEXT NOT NULL DEFAULT 'phc_staff'
+    CHECK (requested_role IN ('super_admin', 'phc_admin', 'phc_staff')),
   phc_id TEXT REFERENCES phcs(id),
-  phc_name TEXT NOT NULL,
-  district TEXT NOT NULL,
+  phc_name TEXT NOT NULL DEFAULT '',
+  district TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'Rajasthan',
-  staff_id TEXT,
-  verification_status TEXT NOT NULL DEFAULT 'PENDING'
-    CHECK (verification_status IN ('PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED')),
+  staff_id TEXT DEFAULT '',
+  approval_status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (approval_status IN ('pending', 'approved', 'rejected', 'suspended')),
+  approved_by UUID REFERENCES profiles(id),
+  approved_at TIMESTAMPTZ,
+  rejection_reason TEXT DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe additive columns if upgrading from an earlier MediGrid profiles table
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS requested_role TEXT NOT NULL DEFAULT 'phc_staff';
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS approved_by UUID;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS rejection_reason TEXT DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS phc_users (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   phc_id TEXT NOT NULL REFERENCES phcs(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN')),
+  role TEXT NOT NULL CHECK (role IN ('super_admin', 'phc_admin', 'phc_staff')),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (user_id, phc_id)
+);
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  admin_user_id UUID REFERENCES profiles(id),
+  target_user_id UUID REFERENCES profiles(id),
+  action TEXT NOT NULL,
+  details JSONB DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS user_approvals (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   target_user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   reviewer_user_id UUID REFERENCES profiles(id),
-  action TEXT NOT NULL CHECK (action IN ('APPROVED', 'REJECTED', 'SUSPENDED', 'REACTIVATED')),
+  action TEXT NOT NULL CHECK (action IN ('APPROVED', 'REJECTED', 'SUSPENDED', 'REACTIVATED', 'ROLE_UPDATED')),
   reason TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -268,16 +290,11 @@ CREATE INDEX IF NOT EXISTS idx_batches_phc ON batches(phc_id);
 CREATE INDEX IF NOT EXISTS idx_batches_medicine ON batches(medicine_id);
 CREATE INDEX IF NOT EXISTS idx_batches_expiry ON batches(expiry_date);
 CREATE INDEX IF NOT EXISTS idx_consumption_phc_med ON consumption_history(phc_id, medicine_id, log_date DESC);
-CREATE INDEX IF NOT EXISTS idx_profiles_district_status ON profiles(district, verification_status);
+CREATE INDEX IF NOT EXISTS idx_profiles_status ON profiles(approval_status, role);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs ON admin_audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_requirements_phc_status ON medicine_requirements(phc_id, status);
 CREATE INDEX IF NOT EXISTS idx_offers_phc_status ON surplus_offers(phc_id, status);
 CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient_user_id, is_read, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_notifications_phc ON notifications(recipient_phc_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_district ON audit_logs(district, created_at DESC);
-
--- Enable Supabase Realtime on notifications & exchange_connections
-ALTER PUBLICATION supabase_realtime ADD TABLE notifications;
-ALTER PUBLICATION supabase_realtime ADD TABLE exchange_connections;
 
 -- =========================================================
 -- 5. ROW LEVEL SECURITY (RLS) POLICIES
@@ -287,61 +304,52 @@ ALTER TABLE phcs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE medicines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE medicine_requirements ENABLE ROW LEVEL SECURITY;
-ALTER TABLE surplus_offers ENABLE ROW LEVEL SECURITY;
-ALTER TABLE medicine_matches ENABLE ROW LEVEL SECURITY;
-ALTER TABLE exchange_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE admin_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
-ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
 
--- Helper view/expressions rely on authenticated user's profile row
-CREATE POLICY "profiles_self_or_district_admin" ON profiles
+DROP POLICY IF EXISTS "profiles_self_or_super_admin" ON profiles;
+CREATE POLICY "profiles_self_or_super_admin" ON profiles
   FOR SELECT USING (
     auth.uid() = id
     OR EXISTS (
       SELECT 1 FROM profiles me
       WHERE me.id = auth.uid()
-        AND me.role = 'DISTRICT_ADMIN'
-        AND me.verification_status = 'APPROVED'
-        AND me.district = profiles.district
+        AND me.role = 'super_admin'
+        AND me.approval_status = 'approved'
     )
   );
 
-CREATE POLICY "batches_own_phc_or_district_admin" ON batches
+DROP POLICY IF EXISTS "batches_own_phc_or_super_admin" ON batches;
+CREATE POLICY "batches_own_phc_or_super_admin" ON batches
   FOR ALL USING (
     EXISTS (
       SELECT 1 FROM profiles me
       WHERE me.id = auth.uid()
-        AND me.verification_status = 'APPROVED'
-        AND (
-          me.phc_id = batches.phc_id
-          OR (
-            me.role = 'DISTRICT_ADMIN'
-            AND EXISTS (SELECT 1 FROM phcs p WHERE p.id = batches.phc_id AND p.district = me.district)
-          )
-        )
+        AND me.approval_status = 'approved'
+        AND (me.role = 'super_admin' OR me.phc_id = batches.phc_id)
     )
   );
 
+DROP POLICY IF EXISTS "admin_audit_super_admin_only" ON admin_audit_logs;
+CREATE POLICY "admin_audit_super_admin_only" ON admin_audit_logs
+  FOR SELECT USING (
+    EXISTS (
+      SELECT 1 FROM profiles me
+      WHERE me.id = auth.uid()
+        AND me.role = 'super_admin'
+        AND me.approval_status = 'approved'
+    )
+  );
+
+DROP POLICY IF EXISTS "notifications_recipient_only" ON notifications;
 CREATE POLICY "notifications_recipient_only" ON notifications
   FOR SELECT USING (
     recipient_user_id = auth.uid()
     OR EXISTS (
       SELECT 1 FROM profiles me
       WHERE me.id = auth.uid()
-        AND me.verification_status = 'APPROVED'
-        AND me.phc_id = notifications.recipient_phc_id
-    )
-  );
-
-CREATE POLICY "notifications_mark_read_own" ON notifications
-  FOR UPDATE USING (
-    recipient_user_id = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM profiles me
-      WHERE me.id = auth.uid()
-        AND me.verification_status = 'APPROVED'
-        AND me.phc_id = notifications.recipient_phc_id
+        AND me.approval_status = 'approved'
+        AND (me.role = 'super_admin' OR me.phc_id = notifications.recipient_phc_id)
     )
   );
 
@@ -363,12 +371,13 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO medicines (id, name, generic_name, strength, dosage_form, equivalent_group, category, unit, min_stock_threshold, supplier, seasonal_tag)
 VALUES
-  ('MED-101', 'Paracetamol 500mg', 'Acetaminophen', '500 mg', 'Tablet', 'ACETAMINOPHEN_500_TAB', 'Antipyretic & Analgesic', 'tablets', 300, 'Jan Aushadhi Central Depot', 'Dengue / Viral Surge'),
+  ('MED-101', 'Paracetamol 500mg', 'Acetaminophen', '500 mg', 'Tablet', 'ACETAMINOPHEN_500_TAB', 'Antipyretic & Analgesic', 'tablets', 250, 'Jan Aushadhi Central Depot', 'Dengue / Viral Surge'),
   ('MED-102', 'ORS Sachets (WHO Formula)', 'Oral Rehydration Salts', '20.5 g', 'Powder Sachet', 'WHO_ORS_20_5G', 'Hydration & Electrolytes', 'sachets', 250, 'Maharashtra Medical Supplies Corp', 'Dengue / Monsoon Surge'),
   ('MED-103', 'Artemether-Lumefantrine 20/120mg', 'Artemether + Lumefantrine', '20/120 mg', 'Tablet', 'ART_LUM_20_120_TAB', 'Antimalarial', 'tablets', 180, 'National Vector Control Supply', 'Malaria Surge'),
   ('MED-104', 'Amoxicillin 500mg', 'Amoxicillin Trihydrate', '500 mg', 'Capsule', 'AMOX_500_CAP', 'Antibiotic', 'capsules', 200, 'Cipla Public Health Division', 'Respiratory / Monsoon'),
   ('MED-105', 'Doxycycline 100mg', 'Doxycycline Hyclate', '100 mg', 'Capsule', 'DOXY_100_CAP', 'Antibiotic', 'capsules', 150, 'HLL Lifecare Ltd', 'Leptospirosis / Monsoon'),
   ('MED-106', 'Chloroquine Phosphate 250mg', 'Chloroquine', '250 mg', 'Tablet', 'CHQ_250_TAB', 'Antimalarial', 'tablets', 160, 'National Vector Control Supply', 'Malaria Surge'),
   ('MED-107', 'Azithromycin 500mg', 'Azithromycin', '500 mg', 'Tablet', 'AZM_500_TAB', 'Antibiotic', 'tablets', 140, 'Jan Aushadhi Central Depot', 'General'),
-  ('MED-108', 'Metformin 500mg', 'Metformin HCl', '500 mg', 'Tablet', 'MET_500_TAB', 'Chronic Care (Diabetes)', 'tablets', 220, 'State NCD Drug Warehouse', 'General')
+  ('MED-108', 'Metformin 500mg', 'Metformin HCl', '500 mg', 'Tablet', 'MET_500_TAB', 'Chronic Care (Diabetes)', 'tablets', 220, 'State NCD Drug Warehouse', 'General'),
+  ('MED-109', 'Paracetamol 650mg', 'Acetaminophen', '650 mg', 'Tablet', 'ACETAMINOPHEN_650_TAB', 'Antipyretic & Analgesic', 'tablets', 180, 'Jan Aushadhi Central Depot', 'Dengue / Viral Surge')
 ON CONFLICT (id) DO NOTHING;

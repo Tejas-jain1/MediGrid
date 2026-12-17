@@ -16,23 +16,66 @@ const STORE_FILE = path.join(STORE_DIR, 'medigrid-store.json');
 
 let activeDataSource = hasSupabaseConfig ? 'supabase' : 'synthetic_demo';
 
+function normalizeStoredUser(u) {
+  const rawRole = String(u.role || '').toLowerCase();
+  const role =
+    rawRole === 'super_admin' || rawRole === 'district_admin'
+      ? 'super_admin'
+      : rawRole === 'phc_admin'
+        ? 'phc_admin'
+        : 'phc_staff';
+  const rawReq = String(u.requestedRole || u.role || '').toLowerCase();
+  const requestedRole =
+    rawReq === 'super_admin' || rawReq === 'district_admin'
+      ? 'super_admin'
+      : rawReq === 'phc_admin'
+        ? 'phc_admin'
+        : 'phc_staff';
+  const rawStatus = String(u.approvalStatus || u.verificationStatus || 'pending').toLowerCase();
+  const approvalStatus = ['approved', 'rejected', 'suspended'].includes(rawStatus)
+    ? rawStatus
+    : 'pending';
+  return {
+    ...u,
+    role,
+    requestedRole,
+    approvalStatus,
+    verificationStatus: approvalStatus.toUpperCase(),
+    approvedBy: u.approvedBy ?? null,
+    approvedAt: u.approvedAt ?? null,
+    rejectionReason: u.rejectionReason || '',
+  };
+}
+
 function loadOrCreateDemoStore() {
   try {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.phcs) && Array.isArray(parsed.users)) {
-        return {
+        const seeded = createSeedData();
+        const store = {
           requirements: [],
           surplusOffers: [],
           matches: [],
           exchanges: [],
           notifications: [],
           userApprovals: [],
+          adminAuditLogs: [],
           auditLogs: [],
           transferLogs: [],
           ...parsed,
         };
+        store.users = store.users.map(normalizeStoredUser);
+        // Ensure demo Super Admin exists idempotently without duplicating users
+        const superAdminSeed = seeded.users.find((u) => u.email === 'superadmin@medigrid.demo');
+        if (
+          superAdminSeed &&
+          !store.users.some((u) => u.email.toLowerCase() === 'superadmin@medigrid.demo')
+        ) {
+          store.users.unshift(superAdminSeed);
+        }
+        return store;
       }
     }
   } catch (err) {
@@ -128,19 +171,27 @@ function mapTransferRow(row) {
 }
 
 function mapProfileRow(row) {
+  const approvalStatus = String(row.approval_status || row.verification_status || 'pending').toLowerCase();
+  const role = String(row.role || 'phc_staff').toLowerCase();
+  const requestedRole = String(row.requested_role || role).toLowerCase();
   return {
     id: row.id,
     fullName: row.full_name,
     email: row.email,
-    mobile: row.mobile,
-    designation: row.designation,
-    role: row.role,
+    mobile: row.mobile || '',
+    designation: row.designation || '',
+    role: role === 'district_admin' ? 'super_admin' : role,
+    requestedRole: requestedRole === 'district_admin' ? 'super_admin' : requestedRole,
     phcId: row.phc_id,
-    phcName: row.phc_name,
-    district: row.district,
-    state: row.state,
+    phcName: row.phc_name || '',
+    district: row.district || '',
+    state: row.state || 'Rajasthan',
     staffId: row.staff_id || '',
-    verificationStatus: row.verification_status,
+    approvalStatus,
+    verificationStatus: approvalStatus.toUpperCase(),
+    approvedBy: row.approved_by || null,
+    approvedAt: row.approved_at || null,
+    rejectionReason: row.rejection_reason || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -410,19 +461,27 @@ export async function findUserById(id) {
 
 export async function createUserProfile(profile) {
   const nowIso = new Date().toISOString();
+  const approvalStatus = String(profile.approvalStatus || profile.verificationStatus || 'pending').toLowerCase();
+  const role = String(profile.role || 'phc_staff').toLowerCase();
+  const requestedRole = String(profile.requestedRole || role).toLowerCase();
   const userObj = {
     id: profile.id || `usr-${crypto.randomUUID().slice(0, 8)}`,
     fullName: profile.fullName.trim(),
     email: profile.email.trim().toLowerCase(),
-    mobile: profile.mobile.trim(),
-    designation: profile.designation.trim(),
-    role: profile.role,
-    phcId: profile.phcId,
-    phcName: profile.phcName.trim(),
-    district: profile.district.trim(),
+    mobile: (profile.mobile || '').trim(),
+    designation: (profile.designation || (role === 'phc_admin' ? 'PHC Administrator' : 'PHC Pharmacist')).trim(),
+    role,
+    requestedRole,
+    phcId: profile.phcId || null,
+    phcName: (profile.phcName || '').trim(),
+    district: (profile.district || '').trim(),
     state: (profile.state || 'Rajasthan').trim(),
     staffId: (profile.staffId || '').trim(),
-    verificationStatus: profile.verificationStatus || 'PENDING',
+    approvalStatus,
+    verificationStatus: approvalStatus.toUpperCase(),
+    approvedBy: profile.approvedBy || null,
+    approvedAt: profile.approvedAt || null,
+    rejectionReason: profile.rejectionReason || '',
     passwordHash: profile.passwordHash,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -439,21 +498,27 @@ export async function createUserProfile(profile) {
         mobile: userObj.mobile,
         designation: userObj.designation,
         role: userObj.role,
+        requested_role: userObj.requestedRole,
         phc_id: userObj.phcId,
         phc_name: userObj.phcName,
         district: userObj.district,
         state: userObj.state,
         staff_id: userObj.staffId,
-        verification_status: userObj.verificationStatus,
+        approval_status: userObj.approvalStatus,
+        approved_by: userObj.approvedBy,
+        approved_at: userObj.approvedAt,
+        rejection_reason: userObj.rejectionReason,
       })
       .select()
       .single();
     if (error) throw error;
-    await supabase.from('phc_users').upsert({
-      user_id: userObj.id,
-      phc_id: userObj.phcId,
-      role: userObj.role,
-    });
+    if (userObj.phcId) {
+      await supabase.from('phc_users').upsert({
+        user_id: userObj.id,
+        phc_id: userObj.phcId,
+        role: userObj.role,
+      });
+    }
     return mapProfileRow(data);
   }
 
@@ -483,14 +548,28 @@ export async function createUserProfile(profile) {
 
 export async function updateUserProfile(userId, updates) {
   const nowIso = new Date().toISOString();
+  const nextStatus =
+    updates.approvalStatus !== undefined
+      ? String(updates.approvalStatus).toLowerCase()
+      : updates.verificationStatus !== undefined
+        ? String(updates.verificationStatus).toLowerCase()
+        : undefined;
+
   if (activeDataSource === 'supabase' && getSupabaseClient()) {
     const patch = { updated_at: nowIso };
     if (updates.fullName !== undefined) patch.full_name = updates.fullName;
     if (updates.mobile !== undefined) patch.mobile = updates.mobile;
     if (updates.designation !== undefined) patch.designation = updates.designation;
     if (updates.staffId !== undefined) patch.staff_id = updates.staffId;
-    if (updates.verificationStatus !== undefined) patch.verification_status = updates.verificationStatus;
-    if (updates.role !== undefined) patch.role = updates.role;
+    if (nextStatus !== undefined) patch.approval_status = nextStatus;
+    if (updates.role !== undefined) patch.role = String(updates.role).toLowerCase();
+    if (updates.phcId !== undefined) patch.phc_id = updates.phcId;
+    if (updates.phcName !== undefined) patch.phc_name = updates.phcName;
+    if (updates.district !== undefined) patch.district = updates.district;
+    if (updates.state !== undefined) patch.state = updates.state;
+    if (updates.approvedBy !== undefined) patch.approved_by = updates.approvedBy;
+    if (updates.approvedAt !== undefined) patch.approved_at = updates.approvedAt;
+    if (updates.rejectionReason !== undefined) patch.rejection_reason = updates.rejectionReason;
 
     const { data, error } = await getSupabaseClient()
       .from('profiles')
@@ -504,13 +583,42 @@ export async function updateUserProfile(userId, updates) {
 
   const idx = demoStore.users.findIndex((u) => u.id === userId);
   if (idx === -1) throw new Error('User not found');
-  demoStore.users[idx] = {
+  demoStore.users[idx] = normalizeStoredUser({
     ...demoStore.users[idx],
     ...updates,
+    ...(nextStatus !== undefined
+      ? { approvalStatus: nextStatus, verificationStatus: nextStatus.toUpperCase() }
+      : {}),
     updatedAt: nowIso,
-  };
+  });
   saveDemoStore(demoStore);
   return demoStore.users[idx];
+}
+
+export async function addAdminAuditLog({ adminUserId, targetUserId, action, details = {} }) {
+  const entry = {
+    id: `adm-${crypto.randomUUID().slice(0, 8)}`,
+    adminUserId,
+    targetUserId,
+    action,
+    details,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (activeDataSource === 'supabase' && getSupabaseClient()) {
+    await getSupabaseClient().from('admin_audit_logs').insert({
+      admin_user_id: adminUserId,
+      target_user_id: targetUserId,
+      action,
+      details,
+    });
+    return entry;
+  }
+
+  if (!Array.isArray(demoStore.adminAuditLogs)) demoStore.adminAuditLogs = [];
+  demoStore.adminAuditLogs.unshift(entry);
+  saveDemoStore(demoStore);
+  return entry;
 }
 
 export async function recordUserApprovalAction({ targetUserId, reviewerUserId, action, reason }) {
@@ -1107,7 +1215,7 @@ export async function markNotificationRead(id, user) {
     const canRead =
       existing.recipient_user_id === user.id ||
       existing.recipient_phc_id === user.phcId ||
-      user.role === 'DISTRICT_ADMIN';
+      String(user.role || '').toLowerCase() === 'super_admin';
     if (!canRead) throw new Error('Forbidden');
 
     const { data, error } = await getSupabaseClient()
@@ -1125,7 +1233,7 @@ export async function markNotificationRead(id, user) {
   const canRead =
     notif.recipientUserId === user.id ||
     notif.recipientPhcId === user.phcId ||
-    user.role === 'DISTRICT_ADMIN';
+    String(user.role || '').toLowerCase() === 'super_admin';
   if (!canRead) throw new Error('Forbidden');
   notif.isRead = true;
   saveDemoStore(demoStore);

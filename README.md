@@ -72,18 +72,32 @@ GEMINI_MODEL=gemini-2.5-flash
 
 ---
 
-## Demo Login Accounts (Dev / Demo Mode Only)
+## Demo Login Accounts (DEMO AUTH Mode Only)
 
-All demo accounts share password `MediGrid@2026` in the local/shared demo store:
+When Supabase is not configured, MediGrid runs in **DEMO AUTH** mode with a clearly labelled demo Super Admin and PHC accounts (password for all demo accounts: `MediGrid@2026`):
 
-| Role | PHC / Scope | Email | Status |
+| Role | PHC / Scope | Email | Approval Status |
 | :--- | :--- | :--- | :--- |
-| **PHC Admin** | PHC Jaipur Central (`PHC-JPR`, Jaipur) | `admin.jaipur@medigrid.demo` | `APPROVED` |
-| **PHC Admin** | PHC Ajmer Nodal (`PHC-AJM`, Ajmer) | `admin.ajmer@medigrid.demo` | `APPROVED` |
-| **District Admin** | District Health Office (`Jaipur`) | `district.jaipur@medigrid.demo` | `APPROVED` |
-| **Pharmacist** | PHC Jaipur Central (`PHC-JPR`, Jaipur) | `pharma.jaipur@medigrid.demo` | `APPROVED` |
-| **Pharmacist** | PHC Jaipur Central (`PHC-JPR`, Jaipur) | `pending.jaipur@medigrid.demo` | `PENDING` (for approval test) |
-| **PHC Admin** | Shivajinagar Urban PHC (`PHC-001`, Pune Central) | `admin.pune@medigrid.demo` | `APPROVED` |
+| **Super Admin** (`super_admin`) | Central Command (All PHCs) | `superadmin@medigrid.demo` | `approved` |
+| **PHC Admin** (`phc_admin`) | PHC Jaipur Central (`PHC-JPR`) | `admin.jaipur@medigrid.demo` | `approved` |
+| **PHC Admin** (`phc_admin`) | PHC Ajmer Nodal (`PHC-AJM`) | `admin.ajmer@medigrid.demo` | `approved` |
+| **PHC Staff / Pharmacist** (`phc_staff`) | PHC Jaipur Central (`PHC-JPR`) | `pharma.jaipur@medigrid.demo` | `approved` |
+| **Pending Pharmacist** (`phc_staff`) | PHC Jaipur Central (`PHC-JPR`) | `pending.jaipur@medigrid.demo` | `pending` (for live approval demo) |
+| **PHC Admin** (`phc_admin`) | Shivajinagar Urban PHC (`PHC-001`) | `admin.pune@medigrid.demo` | `approved` |
+
+---
+
+## Creating the First Super Admin in Production (SUPABASE AUTH Mode)
+
+When `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` are configured in `backend/.env`:
+
+1. Run [supabase/schema.sql](file:///c:/Users/ADMIN/OneDrive/Desktop/delulu/supabase/schema.sql) in the Supabase SQL Editor.
+2. Run the server-side bootstrap script with your chosen admin credentials:
+   ```bash
+   BOOTSTRAP_ADMIN_EMAIL="admin@yourdomain.org" BOOTSTRAP_ADMIN_PASSWORD="StrongPassword123!" npm --prefix backend run bootstrap:admin
+   ```
+   *(On Windows PowerShell: `$env:BOOTSTRAP_ADMIN_EMAIL="admin@yourdomain.org"; $env:BOOTSTRAP_ADMIN_PASSWORD="StrongPassword123!"; npm --prefix backend run bootstrap:admin`)*
+3. Sign in at `/login` (or click **"Administrator? Sign in here"**) to open `/admin/dashboard`.
 
 > For a true cross-device demo in local demo mode, start the backend on one host and point both browsers/devices to that shared backend URL (a separate localhost instance on a second laptop will have a separate local file).
 

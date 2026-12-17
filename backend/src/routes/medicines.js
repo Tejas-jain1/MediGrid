@@ -2,7 +2,7 @@ import express from 'express';
 import { getAllData, createMedicine, updateMedicine, addAuditLog } from '../db/repository.js';
 import { calculateDaysRemaining } from '../services/expiryService.js';
 import { buildForecasts } from '../services/forecastService.js';
-import { requireAuth, requireRole } from '../middleware/auth.js';
+import { requireAuth, requireRole, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -10,12 +10,9 @@ router.use(requireAuth);
 router.get('/', async (req, res, next) => {
   try {
     const rawData = await getAllData();
+    const isSuperAdmin = normalizeRole(req.user.role) === 'super_admin';
     const allowedPhcIds = new Set(
-      req.user.role === 'DISTRICT_ADMIN'
-        ? rawData.phcs
-            .filter((p) => p.district.toLowerCase() === req.user.district.toLowerCase())
-            .map((p) => p.id)
-        : [req.user.phcId]
+      isSuperAdmin ? rawData.phcs.map((p) => p.id) : [req.user.phcId]
     );
 
     const scopedData = {
@@ -61,7 +58,7 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-router.post('/', requireRole('PHC_ADMIN', 'DISTRICT_ADMIN'), async (req, res, next) => {
+router.post('/', requireRole('super_admin', 'phc_admin'), async (req, res, next) => {
   try {
     const { name, category, supplier } = req.body;
     if (!name || !category || !supplier) {
@@ -84,7 +81,7 @@ router.post('/', requireRole('PHC_ADMIN', 'DISTRICT_ADMIN'), async (req, res, ne
   }
 });
 
-router.patch('/:id', requireRole('PHC_ADMIN', 'DISTRICT_ADMIN'), async (req, res, next) => {
+router.patch('/:id', requireRole('super_admin', 'phc_admin'), async (req, res, next) => {
   try {
     const updated = await updateMedicine(req.params.id, req.body);
     await addAuditLog({

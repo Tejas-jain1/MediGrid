@@ -1,7 +1,7 @@
 import express from 'express';
 import { getAllData, createBatch, updateBatch, addAuditLog } from '../db/repository.js';
 import { buildExpiryReport } from '../services/expiryService.js';
-import { requireAuth, canAccessPhc } from '../middleware/auth.js';
+import { requireAuth, requireRole, canAccessPhc, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -9,22 +9,14 @@ router.use(requireAuth);
 router.get('/', async (req, res, next) => {
   try {
     const data = await getAllData();
-    const phcMap = new Map(data.phcs.map((p) => [p.id, p]));
-
-    if (req.query.phcId) {
-      const targetPhc = phcMap.get(req.query.phcId);
-      if (!canAccessPhc(req.user, req.query.phcId, targetPhc?.district)) {
-        return res.status(403).json({
-          error: `Forbidden: Cannot view batches for PHC ${req.query.phcId}.`,
-        });
-      }
+    if (req.query.phcId && !canAccessPhc(req.user, req.query.phcId)) {
+      return res.status(403).json({
+        error: `Forbidden: Cannot view batches for PHC ${req.query.phcId}.`,
+      });
     }
 
     const report = buildExpiryReport(data);
-    let batches = report.batches.filter((b) => {
-      const phc = phcMap.get(b.phcId);
-      return canAccessPhc(req.user, b.phcId, phc?.district);
-    });
+    let batches = report.batches.filter((b) => canAccessPhc(req.user, b.phcId));
 
     if (req.query.phcId) {
       batches = batches.filter((b) => b.phcId === req.query.phcId);
@@ -42,12 +34,13 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-router.post('/', async (req, res, next) => {
+router.post('/', requireRole('super_admin', 'phc_admin'), async (req, res, next) => {
   try {
     const { batchNumber, phcId, medicineId, quantity, manufacturingDate, expiryDate } = req.body;
-    const targetPhcId = req.user.role === 'DISTRICT_ADMIN' ? phcId || req.user.phcId : req.user.phcId;
+    const isSuperAdmin = normalizeRole(req.user.role) === 'super_admin';
+    const targetPhcId = isSuperAdmin ? phcId || req.user.phcId : req.user.phcId;
 
-    if (phcId && phcId !== targetPhcId && req.user.role !== 'DISTRICT_ADMIN') {
+    if (phcId && phcId !== targetPhcId && !isSuperAdmin) {
       return res.status(403).json({
         error: `Forbidden: Cannot register batches for another PHC (${phcId}).`,
       });
@@ -61,7 +54,7 @@ router.post('/', async (req, res, next) => {
 
     const data = await getAllData();
     const phc = data.phcs.find((p) => p.id === targetPhcId);
-    if (!canAccessPhc(req.user, targetPhcId, phc?.district)) {
+    if (!canAccessPhc(req.user, targetPhcId)) {
       return res.status(403).json({ error: 'Forbidden: Target PHC is outside your authorization.' });
     }
 
@@ -88,14 +81,14 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-router.patch('/:id', async (req, res, next) => {
+router.patch('/:id', requireRole('super_admin', 'phc_admin'), async (req, res, next) => {
   try {
     const data = await getAllData();
     const batch = data.batches.find((b) => b.id === req.params.id);
     if (!batch) return res.status(404).json({ error: 'Batch not found.' });
 
     const phc = data.phcs.find((p) => p.id === batch.phcId);
-    if (!canAccessPhc(req.user, batch.phcId, phc?.district)) {
+    if (!canAccessPhc(req.user, batch.phcId)) {
       return res.status(403).json({
         error: `Forbidden: You cannot modify batches belonging to ${batch.phcId}.`,
       });

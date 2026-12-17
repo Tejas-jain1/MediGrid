@@ -4,28 +4,15 @@ import { buildExpiryReport } from '../services/expiryService.js';
 import { buildForecasts } from '../services/forecastService.js';
 import { buildRedistributionRecommendations } from '../services/redistributionService.js';
 import { buildDashboardOverview } from '../services/dashboardService.js';
-import { requireAuth, requireRole } from '../middleware/auth.js';
+import { requireAuth, requireRole, normalizeRole, normalizeUserRecord } from '../middleware/auth.js';
 
 const router = express.Router();
 
 function filterDataByUserScope(data, user) {
-  if (user.role === 'DISTRICT_ADMIN') {
-    const districtPhcs = data.phcs.filter(
-      (p) => p.district.toLowerCase() === user.district.toLowerCase()
-    );
-    const phcIds = new Set(districtPhcs.map((p) => p.id));
-    return {
-      ...data,
-      phcs: districtPhcs,
-      batches: data.batches.filter((b) => phcIds.has(b.phcId)),
-      consumptionHistory: data.consumptionHistory.filter((c) => phcIds.has(c.phcId)),
-      transferLogs: (data.transferLogs || []).filter(
-        (t) => phcIds.has(t.fromPhcId) || phcIds.has(t.toPhcId)
-      ),
-    };
+  if (normalizeRole(user.role) === 'super_admin') {
+    return data;
   }
 
-  // PHC_ADMIN or PHARMACIST: scoped strictly to own PHC for private stock analytics
   const ownPhcs = data.phcs.filter((p) => p.id === user.phcId);
   return {
     ...data,
@@ -47,7 +34,10 @@ router.get('/', requireAuth, async (req, res, next) => {
     const forecastResult = buildForecasts(scopedData, scenario);
     const forecastsByKey = new Map(forecastResult.forecasts.map((f) => [f.key, f]));
     const expiryReport = buildExpiryReport(scopedData, forecastsByKey);
-    const redistributionResult = buildRedistributionRecommendations(rawData, buildForecasts(rawData, scenario));
+    const redistributionResult = buildRedistributionRecommendations(
+      rawData,
+      buildForecasts(rawData, scenario)
+    );
     const overview = buildDashboardOverview(
       scopedData,
       expiryReport,
@@ -55,33 +45,22 @@ router.get('/', requireAuth, async (req, res, next) => {
       redistributionResult
     );
 
-    // Extra MediGrid 2.0 operational stats for both PHC and District Admin dashboards
-    const districtPhcIds = new Set(scopedData.phcs.map((p) => p.id));
-    const isDistrict = req.user.role === 'DISTRICT_ADMIN';
+    const isSuperAdmin = normalizeRole(req.user.role) === 'super_admin';
     const relevantReqs = rawData.requirements.filter((r) =>
-      isDistrict ? districtPhcIds.has(r.phcId) : r.phcId === req.user.phcId
+      isSuperAdmin ? true : r.phcId === req.user.phcId
     );
     const relevantOffers = rawData.surplusOffers.filter((o) =>
-      isDistrict ? districtPhcIds.has(o.phcId) : o.phcId === req.user.phcId
+      isSuperAdmin ? true : o.phcId === req.user.phcId
     );
     const relevantMatches = rawData.matches.filter((m) =>
-      isDistrict
-        ? districtPhcIds.has(m.buyerPhcId) || districtPhcIds.has(m.sellerPhcId)
-        : m.buyerPhcId === req.user.phcId || m.sellerPhcId === req.user.phcId
+      isSuperAdmin ? true : m.buyerPhcId === req.user.phcId || m.sellerPhcId === req.user.phcId
     );
     const relevantExchanges = rawData.exchanges.filter((e) =>
-      isDistrict
-        ? districtPhcIds.has(e.buyerPhcId) || districtPhcIds.has(e.sellerPhcId)
-        : e.buyerPhcId === req.user.phcId || e.sellerPhcId === req.user.phcId
+      isSuperAdmin ? true : e.buyerPhcId === req.user.phcId || e.sellerPhcId === req.user.phcId
     );
 
-    const districtUsers = isDistrict
-      ? rawData.users.filter(
-          (u) => u.district.toLowerCase() === req.user.district.toLowerCase()
-        )
-      : [];
+    const allNormalizedUsers = isSuperAdmin ? rawData.users.map(normalizeUserRecord) : [];
 
-    // Demand vs Surplus chart per medicine
     const demandVsSurplus = rawData.medicines.map((med) => {
       const demand = relevantReqs
         .filter((r) => r.medicineId === med.id && !['Draft', 'Cancelled'].includes(r.status))
@@ -99,13 +78,18 @@ router.get('/', requireAuth, async (req, res, next) => {
     res.json({
       ...overview,
       role: req.user.role,
-      scope: isDistrict ? req.user.district : req.user.phcName,
+      scope: isSuperAdmin ? 'All PHCs' : req.user.phcName,
       exchangeMetrics: {
-        approvedUsers: districtUsers.filter((u) => u.verificationStatus === 'APPROVED').length,
-        pendingRegistrations: districtUsers.filter((u) => u.verificationStatus === 'PENDING').length,
+        totalUsers: allNormalizedUsers.length,
+        approvedUsers: allNormalizedUsers.filter((u) => u.approvalStatus === 'approved').length,
+        pendingRegistrations: allNormalizedUsers.filter((u) => u.approvalStatus === 'pending').length,
+        rejectedUsers: allNormalizedUsers.filter((u) => u.approvalStatus === 'rejected').length,
+        suspendedUsers: allNormalizedUsers.filter((u) => u.approvalStatus === 'suspended').length,
         totalRequirements: relevantReqs.length,
         totalSurplusOffers: relevantOffers.length,
-        activeMatches: relevantMatches.filter((m) => m.status === 'MATCHED' || m.status === 'REQUEST_SENT').length,
+        activeMatches: relevantMatches.filter(
+          (m) => m.status === 'MATCHED' || m.status === 'REQUEST_SENT'
+        ).length,
         pendingApprovals: relevantExchanges.filter((e) => e.status === 'APPROVAL_PENDING').length,
         completedTransfers: relevantExchanges.filter((e) => e.status === 'COMPLETED').length,
       },
@@ -117,7 +101,7 @@ router.get('/', requireAuth, async (req, res, next) => {
   }
 });
 
-router.post('/reset-demo', requireAuth, requireRole('DISTRICT_ADMIN', 'PHC_ADMIN'), (req, res) => {
+router.post('/reset-demo', requireAuth, requireRole('super_admin', 'phc_admin'), (req, res) => {
   resetDemoData();
   res.json({ ok: true, message: 'Synthetic demo dataset reset to initial state.' });
 });

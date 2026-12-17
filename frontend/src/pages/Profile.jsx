@@ -132,9 +132,7 @@ export default function Profile() {
                 <ShieldCheck className="h-3.5 w-3.5" /> Verification
               </dt>
               <dd>
-                <StatusBadge
-                  status={user.verificationStatus === 'APPROVED' ? 'Optimal' : user.verificationStatus}
-                />
+                <StatusBadge status={user.approvalStatus || 'approved'} />
               </dd>
             </div>
           </dl>

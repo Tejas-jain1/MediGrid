@@ -13,7 +13,7 @@ export default function Reports({ refreshKey }) {
   useEffect(() => {
     setLoading(true);
     const promises = [api.getExchanges()];
-    if (user?.role === 'DISTRICT_ADMIN' || user?.role === 'PHC_ADMIN') {
+    if (user?.role === 'super_admin' || user?.role === 'phc_admin') {
       promises.push(api.getAuditLogs());
     }
     Promise.all(promises)
@@ -88,7 +88,7 @@ export default function Reports({ refreshKey }) {
       </div>
 
       {/* Audit Trail (PHC Admin & District Admin) */}
-      {(user?.role === 'DISTRICT_ADMIN' || user?.role === 'PHC_ADMIN') && (
+      {(user?.role === 'super_admin' || user?.role === 'phc_admin') && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-3 flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />

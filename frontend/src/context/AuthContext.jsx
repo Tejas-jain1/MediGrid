@@ -6,6 +6,7 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [dataSource, setDataSource] = useState('synthetic_demo');
+  const [authMode, setAuthMode] = useState('demo_auth');
   const [loading, setLoading] = useState(true);
 
   const refreshMe = useCallback(async () => {
@@ -19,6 +20,7 @@ export function AuthProvider({ children }) {
       const res = await api.getMe();
       setUser(res.user);
       setDataSource(res.dataSource || 'synthetic_demo');
+      setAuthMode(res.authMode || 'demo_auth');
     } catch {
       setStoredToken('');
       setUser(null);
@@ -36,6 +38,7 @@ export function AuthProvider({ children }) {
     setStoredToken(res.token, rememberMe);
     setUser(res.user);
     setDataSource(res.dataSource || 'synthetic_demo');
+    setAuthMode(res.authMode || 'demo_auth');
     return res.user;
   }, []);
 
@@ -59,6 +62,7 @@ export function AuthProvider({ children }) {
         setUser,
         dataSource,
         setDataSource,
+        authMode,
         loading,
         login,
         logout,

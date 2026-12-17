@@ -16,7 +16,7 @@ export default function Notifications() {
   const openRelated = async (n) => {
     if (!n.isRead) await markRead(n.id).catch(() => {});
     if (n.notificationType?.startsWith('USER_')) {
-      navigate(user?.role === 'DISTRICT_ADMIN' ? '/users' : '/profile');
+      navigate(user?.role === 'super_admin' ? '/admin/users' : '/profile');
     } else if (n.relatedExchangeId || n.relatedMatchId) {
       navigate('/exchange');
     } else if (n.relatedRequirementId) {

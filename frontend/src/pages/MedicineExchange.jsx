@@ -123,8 +123,8 @@ export default function MedicineExchange({ refreshKey, triggerRefresh }) {
           { id: 'matches', label: `Matched Offers (${data.matches.length})` },
           { id: 'incoming', label: `Incoming Requests (${incoming.length})` },
           { id: 'outgoing', label: `Outgoing Requests (${outgoing.length})` },
-          ...(user?.role === 'DISTRICT_ADMIN'
-            ? [{ id: 'approvals', label: `District Approvals (${pendingApprovals.length})` }]
+          ...(user?.role === 'super_admin'
+            ? [{ id: 'approvals', label: `Super Admin Approvals (${pendingApprovals.length})` }]
             : []),
           { id: 'completed', label: `Completed / Closed (${completed.length})` },
         ].map((t) => (
@@ -262,7 +262,7 @@ export default function MedicineExchange({ refreshKey, triggerRefresh }) {
           {visibleExchanges.map((ex) => {
             const isSeller = ex.sellerPhcId === user?.phcId;
             const isBuyer = ex.buyerPhcId === user?.phcId;
-            const isDistrictAdmin = user?.role === 'DISTRICT_ADMIN';
+            const isDistrictAdmin = user?.role === 'super_admin';
             const stepIndex = WORKFLOW_STEPS.indexOf(ex.status);
 
             return (

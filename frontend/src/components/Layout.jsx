@@ -39,7 +39,7 @@ export default function Layout({
   theme,
   onToggleTheme,
 }) {
-  const { user, dataSource, logout } = useAuth();
+  const { user, dataSource, authMode, logout } = useAuth();
   const { notifications, unreadCount, toasts, dismissToast, markRead, markAllRead } =
     useNotifications();
   const navigate = useNavigate();
@@ -55,20 +55,21 @@ export default function Layout({
   const navItems = useMemo(() => {
     const role = user?.role;
     const base = [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/phcs', label: 'PHC Management', icon: Building2, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/inventory', label: 'Inventory', icon: PackageSearch, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/batches', label: 'Medicine Batches', icon: Layers, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/expiry', label: 'Expiry Alerts', icon: ClockAlert, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/forecasting', label: 'Demand Forecasting', icon: TrendingDown, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/post-requirement', label: 'Post Requirement', icon: FilePlus2, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/post-surplus', label: 'Post Surplus', icon: PackageCheck, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/exchange', label: 'Medicine Exchange', icon: ArrowLeftRight, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/redistribution', label: 'Transfer History', icon: History, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/reports', label: 'Reports', icon: FileBarChart2, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
-      { to: '/users', label: 'User Management', icon: Users, roles: ['DISTRICT_ADMIN'] },
-      { to: '/profile', label: 'Settings', icon: Settings, roles: ['PHC_ADMIN', 'PHARMACIST', 'DISTRICT_ADMIN'] },
+      { to: '/admin/dashboard', label: 'Admin Dashboard', icon: ShieldCheck, roles: ['super_admin'] },
+      { to: '/admin/users', label: 'User Approvals', icon: Users, roles: ['super_admin'] },
+      { to: '/', label: role === 'super_admin' ? 'Grid Analytics' : 'Dashboard', icon: LayoutDashboard, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/phcs', label: 'PHC Management', icon: Building2, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/inventory', label: 'Inventory', icon: PackageSearch, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/batches', label: 'Medicine Batches', icon: Layers, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/expiry', label: 'Expiry Alerts', icon: ClockAlert, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/forecasting', label: 'Demand Forecasting', icon: TrendingDown, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/post-requirement', label: 'Post Requirement', icon: FilePlus2, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/post-surplus', label: 'Post Surplus', icon: PackageCheck, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/exchange', label: 'Medicine Exchange', icon: ArrowLeftRight, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/redistribution', label: 'Transfer History', icon: History, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
+      { to: '/reports', label: 'Reports', icon: FileBarChart2, roles: ['phc_admin', 'super_admin'] },
+      { to: '/profile', label: 'Settings', icon: Settings, roles: ['phc_admin', 'phc_staff', 'super_admin'] },
     ];
     return base.filter((item) => !role || item.roles.includes(role));
   }, [user?.role, unreadCount]);
@@ -88,7 +89,7 @@ export default function Layout({
     }
     setNotifOpen(false);
     if (notif.notificationType?.startsWith('USER_')) {
-      navigate(user?.role === 'DISTRICT_ADMIN' ? '/users' : '/profile');
+      navigate(user?.role === 'super_admin' ? '/admin/users' : '/profile');
     } else if (notif.relatedExchangeId || notif.relatedMatchId) {
       navigate('/exchange');
     } else if (notif.relatedRequirementId) {
@@ -131,7 +132,7 @@ export default function Layout({
                 Medi<span className="text-teal-600 dark:text-teal-400">Grid</span>
               </span>
               <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                {user?.role === 'DISTRICT_ADMIN' ? 'District Command' : 'PHC Control'}
+                {user?.role === 'super_admin' ? 'Super Admin' : 'PHC Control'}
               </p>
             </div>
           </Link>
@@ -197,12 +198,22 @@ export default function Layout({
             </button>
 
             <Link
-              to="/"
+              to={user?.role === 'super_admin' ? '/admin/dashboard' : '/'}
               className="hidden items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 sm:inline-flex"
             >
               <LayoutDashboard className="h-3.5 w-3.5 text-teal-600" />
-              Dashboard
+              {user?.role === 'super_admin' ? 'Admin Dashboard' : 'Dashboard'}
             </Link>
+
+            <span
+              className={`hidden rounded-full px-2 py-0.5 text-[10px] font-bold uppercase lg:inline-block ${
+                authMode === 'supabase_auth'
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+              }`}
+            >
+              {authMode === 'supabase_auth' ? 'Supabase Auth' : 'Demo Auth'}
+            </span>
 
             <form onSubmit={handleSearchSubmit} className="relative hidden md:block">
               <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -230,7 +241,7 @@ export default function Layout({
               <option value="monsoon">Monsoon (+35%)</option>
             </select>
 
-            {dataSource !== 'supabase' && (user?.role === 'DISTRICT_ADMIN' || user?.role === 'PHC_ADMIN') && (
+            {dataSource !== 'supabase' && (user?.role === 'super_admin' || user?.role === 'phc_admin') && (
               <button
                 onClick={handleReset}
                 disabled={resetting}

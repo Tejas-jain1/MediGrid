@@ -37,12 +37,15 @@ async function notifyPhcAndDistrict({
   relatedExchangeId = null,
 }) {
   const data = await getAllData();
-  const recipients = data.users.filter(
-    (u) =>
-      u.verificationStatus === 'APPROVED' &&
+  const recipients = data.users.filter((u) => {
+    const status = String(u.approvalStatus || u.verificationStatus || '').toLowerCase();
+    const role = String(u.role || '').toLowerCase();
+    return (
+      status === 'approved' &&
       u.phcId === recipientPhcId &&
-      (u.role === 'PHC_ADMIN' || u.role === 'PHARMACIST')
-  );
+      (role === 'phc_admin' || role === 'phc_staff' || role === 'pharmacist')
+    );
+  });
 
   if (recipients.length === 0) {
     await createNotification({
@@ -77,7 +80,6 @@ async function notifyPhcAndDistrict({
 }
 
 async function notifyDistrictAdmins({
-  districts,
   senderPhcId,
   title,
   message,
@@ -85,13 +87,11 @@ async function notifyDistrictAdmins({
   relatedExchangeId,
 }) {
   const data = await getAllData();
-  const lowerDistricts = new Set(districts.map((d) => String(d || '').toLowerCase()));
-  const admins = data.users.filter(
-    (u) =>
-      u.verificationStatus === 'APPROVED' &&
-      u.role === 'DISTRICT_ADMIN' &&
-      lowerDistricts.has(String(u.district || '').toLowerCase())
-  );
+  const admins = data.users.filter((u) => {
+    const status = String(u.approvalStatus || u.verificationStatus || '').toLowerCase();
+    const role = String(u.role || '').toLowerCase();
+    return status === 'approved' && (role === 'super_admin' || role === 'district_admin');
+  });
 
   for (const admin of admins) {
     await createNotification({
@@ -116,8 +116,7 @@ export async function sendExchangeRequest({ matchId, requestedQuantity, user }) 
     const sellerPhc = data.phcs.find((p) => p.id === match.sellerPhcId);
     const isAuthorizedBuyer =
       user.phcId === match.buyerPhcId ||
-      (user.role === 'DISTRICT_ADMIN' &&
-        buyerPhc?.district.toLowerCase() === user.district.toLowerCase());
+      String(user.role || '').toLowerCase() === 'super_admin';
     if (!isAuthorizedBuyer) {
       throw new Error('Only the requesting (buyer) PHC or its District Admin can initiate an exchange request');
     }
@@ -223,8 +222,7 @@ export async function acceptExchangeRequest({ exchangeId, user }) {
     const buyerPhc = data.phcs.find((p) => p.id === ex.buyerPhcId);
     const canAccept =
       user.phcId === ex.sellerPhcId ||
-      (user.role === 'DISTRICT_ADMIN' &&
-        sellerPhc?.district.toLowerCase() === user.district.toLowerCase());
+      String(user.role || '').toLowerCase() === 'super_admin';
     if (!canAccept) {
       throw new Error('Only the offering (seller) PHC can accept this exchange request');
     }
@@ -345,9 +343,7 @@ export async function rejectExchangeRequest({ exchangeId, reason, user }) {
     const buyerPhc = data.phcs.find((p) => p.id === ex.buyerPhcId);
     const canReject =
       user.phcId === ex.sellerPhcId ||
-      (user.role === 'DISTRICT_ADMIN' &&
-        (sellerPhc?.district.toLowerCase() === user.district.toLowerCase() ||
-          buyerPhc?.district.toLowerCase() === user.district.toLowerCase()));
+      String(user.role || '').toLowerCase() === 'super_admin';
     if (!canReject) {
       throw new Error('Unauthorized to reject this exchange');
     }
@@ -409,7 +405,7 @@ export async function cancelExchangeRequest({ exchangeId, user }) {
     const canCancel =
       user.phcId === ex.buyerPhcId ||
       user.phcId === ex.sellerPhcId ||
-      user.role === 'DISTRICT_ADMIN';
+      String(user.role || '').toLowerCase() === 'super_admin';
     if (!canCancel) throw new Error('Unauthorized to cancel this exchange');
 
     await releaseReservationIfHeld(ex, data);
@@ -483,8 +479,8 @@ export async function requestDistrictApproval({ exchangeId, user }) {
 
 export async function approveExchange({ exchangeId, user }) {
   return withExchangeLock(async () => {
-    if (user.role !== 'DISTRICT_ADMIN') {
-      throw new Error('Only an authorized District Admin can approve transfers');
+    if (String(user.role || '').toLowerCase() !== 'super_admin') {
+      throw new Error('Only an authorized Super Admin can approve transfers');
     }
 
     const data = await getAllData();
@@ -496,12 +492,6 @@ export async function approveExchange({ exchangeId, user }) {
 
     const buyerPhc = data.phcs.find((p) => p.id === ex.buyerPhcId);
     const sellerPhc = data.phcs.find((p) => p.id === ex.sellerPhcId);
-    const inAuthorizedDistrict =
-      buyerPhc?.district.toLowerCase() === user.district.toLowerCase() ||
-      sellerPhc?.district.toLowerCase() === user.district.toLowerCase();
-    if (!inAuthorizedDistrict) {
-      throw new Error(`District Admin for ${user.district} cannot approve transfers outside their district`);
-    }
 
     const batch = data.batches.find((b) => b.id === ex.batchId);
     if (!batch || calculateDaysRemaining(batch.expiryDate) <= 0) {

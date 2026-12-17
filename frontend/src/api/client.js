@@ -39,7 +39,9 @@ async function request(path, options = {}) {
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
+    err.approvalStatus = data.approvalStatus;
     err.verificationStatus = data.verificationStatus;
+    err.rejectionReason = data.rejectionReason;
     throw err;
   }
   return data;
@@ -58,22 +60,26 @@ export const api = {
     request('/auth/reset-password', { method: 'POST', body: JSON.stringify(payload) }),
   getMe: () => request('/auth/me'),
 
-  // Profile & User Management
+  // Profile & Super Admin User Management
+  getPublicPhcs: () => request('/phcs/public'),
   getProfile: () => request('/users/profile'),
   updateProfile: (payload) =>
     request('/users/profile', { method: 'PATCH', body: JSON.stringify(payload) }),
   changePassword: (payload) =>
     request('/users/change-password', { method: 'POST', body: JSON.stringify(payload) }),
+  getAdminSummary: () => request('/users/admin/summary'),
   getUsers: () => request('/users'),
   getPendingUsers: () => request('/users/pending'),
-  approveUser: (id, reason = '') =>
-    request(`/users/${id}/approve`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  approveUser: (id, payload = {}) =>
+    request(`/users/${id}/approve`, { method: 'POST', body: JSON.stringify(payload) }),
   rejectUser: (id, reason = '') =>
     request(`/users/${id}/reject`, { method: 'POST', body: JSON.stringify({ reason }) }),
   suspendUser: (id, reason = '') =>
     request(`/users/${id}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) }),
   reactivateUser: (id, reason = '') =>
     request(`/users/${id}/reactivate`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  updateUserAssignment: (id, payload) =>
+    request(`/users/${id}/assignment`, { method: 'PATCH', body: JSON.stringify(payload) }),
 
   // Dashboard & Core Analytics
   getDashboard: (scenario = 'baseline') => request(`/dashboard?scenario=${scenario}`),

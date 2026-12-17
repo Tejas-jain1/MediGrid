@@ -7,7 +7,7 @@ import {
 } from '../db/repository.js';
 import { calculateDaysRemaining } from '../services/expiryService.js';
 import { runMatchingForOffer } from '../services/matchingService.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -17,8 +17,8 @@ router.get('/', async (req, res, next) => {
     const data = await getAllData();
     let list = data.surplusOffers;
 
-    if (req.user.role === 'DISTRICT_ADMIN') {
-      list = list.filter((o) => o.district.toLowerCase() === req.user.district.toLowerCase());
+    if (normalizeRole(req.user.role) === 'super_admin') {
+      // Super Admin sees all surplus offers
     } else if (req.query.scope === 'mine') {
       list = list.filter((o) => o.phcId === req.user.phcId);
     } else {
@@ -166,7 +166,7 @@ router.patch('/:id', async (req, res, next) => {
     const existing = data.surplusOffers.find((o) => o.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'Surplus offer not found.' });
 
-    if (existing.phcId !== req.user.phcId && req.user.role !== 'DISTRICT_ADMIN') {
+    if (existing.phcId !== req.user.phcId && normalizeRole(req.user.role) !== 'super_admin') {
       return res.status(403).json({ error: 'Cannot modify another PHC surplus offer.' });
     }
 
@@ -194,7 +194,7 @@ router.post('/:id/cancel', async (req, res, next) => {
     const existing = data.surplusOffers.find((o) => o.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'Surplus offer not found.' });
 
-    if (existing.phcId !== req.user.phcId && req.user.role !== 'DISTRICT_ADMIN') {
+    if (existing.phcId !== req.user.phcId && normalizeRole(req.user.role) !== 'super_admin') {
       return res.status(403).json({ error: 'Cannot cancel another PHC surplus offer.' });
     }
     if ((existing.reservedQuantity || 0) > 0) {

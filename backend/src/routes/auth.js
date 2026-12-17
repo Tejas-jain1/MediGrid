@@ -18,19 +18,27 @@ import {
   verifySessionToken,
   sanitizeUser,
 } from '../utils/security.js';
-import { requireAuth } from '../middleware/auth.js';
+import {
+  authenticateUser,
+  requireApprovedUser,
+  normalizeRole,
+  normalizeApprovalStatus,
+  normalizeUserRecord,
+} from '../middleware/auth.js';
 
 const router = express.Router();
 
 router.get('/demo-accounts', async (req, res, next) => {
   try {
     const status = getDataSourceStatus();
-    if (!status.isDemoData || env.nodeEnv === 'production') {
-      return res.json({ enabled: false, accounts: [] });
+    // Only expose demo accounts when running in Demo Auth mode (never when Supabase Auth is active)
+    if (!status.isDemoData || hasSupabaseAuthConfig) {
+      return res.json({ enabled: false, authMode: 'supabase_auth', accounts: [] });
     }
     const data = await getAllData();
     const accounts = data.users
-      .filter((u) => u.verificationStatus === 'APPROVED' || u.email.startsWith('pending.'))
+      .map(normalizeUserRecord)
+      .filter((u) => u.approvalStatus === 'approved' || u.email.startsWith('pending.'))
       .map((u) => ({
         fullName: u.fullName,
         email: u.email,
@@ -38,9 +46,9 @@ router.get('/demo-accounts', async (req, res, next) => {
         phcName: u.phcName,
         phcId: u.phcId,
         district: u.district,
-        verificationStatus: u.verificationStatus,
+        approvalStatus: u.approvalStatus,
       }));
-    res.json({ enabled: true, accounts });
+    res.json({ enabled: true, authMode: 'demo_auth', accounts });
   } catch (err) {
     next(err);
   }
@@ -52,6 +60,7 @@ router.post('/register', async (req, res, next) => {
       fullName,
       email,
       mobile,
+      contactNumber,
       password,
       confirmPassword,
       designation,
@@ -60,36 +69,52 @@ router.post('/register', async (req, res, next) => {
       district,
       state,
       role,
+      requestedRole: reqRoleInput,
       staffId,
     } = req.body;
 
-    if (!fullName || !email || !mobile || !password || !designation || !phcName || !phcId || !district) {
-      return res.status(400).json({ error: 'All required registration fields must be filled.' });
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!fullName || !cleanEmail || !password || !phcId) {
+      return res.status(400).json({
+        error: 'Full Name, Email Address, Password, and PHC selection are required.',
+      });
     }
-    if (password.length < 8) {
+    if (!emailRegex.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (String(password).length < 8) {
       return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
     }
     if (confirmPassword !== undefined && password !== confirmPassword) {
-      return res.status(400).json({ error: 'Passwords do not match.' });
+      return res.status(400).json({ error: 'Password and Confirm Password do not match.' });
     }
 
-    // Security rule: public self-registration can NEVER self-grant District Admin privileges
-    const requestedRole = role === 'PHC_ADMIN' ? 'PHC_ADMIN' : 'PHARMACIST';
-    if (role === 'DISTRICT_ADMIN') {
+    // Security rule: public self-registration can NEVER grant super_admin / district_admin
+    const rawRequested = String(reqRoleInput || role || 'phc_staff').trim().toLowerCase();
+    if (rawRequested === 'super_admin' || rawRequested === 'district_admin') {
       return res.status(403).json({
-        error: 'District Admin accounts cannot be created via public self-registration.',
+        error: 'Super Admin accounts cannot be created via public self-registration.',
       });
     }
+    const requestedRole = rawRequested === 'phc_admin' ? 'phc_admin' : 'phc_staff';
 
-    const cleanEmail = email.trim().toLowerCase();
     const existing = await findUserByEmail(cleanEmail);
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
 
-    let createdUser;
+    const allData = await getAllData();
+    const matchedPhc = allData.phcs.find((p) => p.id === String(phcId).trim());
+    if (!matchedPhc) {
+      return res.status(400).json({ error: 'Please select a valid PHC / Healthcare Centre.' });
+    }
+
+    const phone = String(contactNumber || mobile || '').trim();
     const { dataSource } = getDataSourceStatus();
 
+    let createdUser;
     if (dataSource === 'supabase' && hasSupabaseAuthConfig && getSupabaseClient()) {
       const supabase = getSupabaseClient();
       const { data: authData, error: authErr } = await supabase.auth.admin.createUser({
@@ -102,48 +127,46 @@ router.post('/register', async (req, res, next) => {
         id: authData.user.id,
         fullName,
         email: cleanEmail,
-        mobile,
-        designation,
-        role: requestedRole,
-        phcId: phcId.trim(),
-        phcName,
-        district,
-        state: state || 'Rajasthan',
+        mobile: phone,
+        designation: designation || (requestedRole === 'phc_admin' ? 'PHC Admin' : 'PHC Pharmacist'),
+        role: 'phc_staff', // Safe baseline role until Super Admin approves
+        requestedRole,
+        phcId: matchedPhc.id,
+        phcName: phcName || matchedPhc.name,
+        district: district || matchedPhc.district,
+        state: state || matchedPhc.state || 'Rajasthan',
         staffId: staffId || '',
-        verificationStatus: 'PENDING',
+        approvalStatus: 'pending',
       });
     } else {
       createdUser = await createUserProfile({
         fullName,
         email: cleanEmail,
-        mobile,
-        designation,
-        role: requestedRole,
-        phcId: phcId.trim(),
-        phcName,
-        district,
-        state: state || 'Rajasthan',
+        mobile: phone,
+        designation: designation || (requestedRole === 'phc_admin' ? 'PHC Admin' : 'PHC Pharmacist'),
+        role: 'phc_staff',
+        requestedRole,
+        phcId: matchedPhc.id,
+        phcName: phcName || matchedPhc.name,
+        district: district || matchedPhc.district,
+        state: state || matchedPhc.state || 'Rajasthan',
         staffId: staffId || '',
-        verificationStatus: 'PENDING',
+        approvalStatus: 'pending',
         passwordHash: hashPassword(password),
       });
     }
 
-    // Notify District Admins in the same district
-    const allData = await getAllData();
-    const districtAdmins = allData.users.filter(
-      (u) =>
-        u.role === 'DISTRICT_ADMIN' &&
-        u.verificationStatus === 'APPROVED' &&
-        u.district.toLowerCase() === district.trim().toLowerCase()
-    );
-    for (const admin of districtAdmins) {
+    // Notify all approved Super Admins
+    const superAdmins = allData.users
+      .map(normalizeUserRecord)
+      .filter((u) => u.role === 'super_admin' && u.approvalStatus === 'approved');
+    for (const admin of superAdmins) {
       await createNotification({
         recipientUserId: admin.id,
-        recipientPhcId: admin.phcId,
-        senderPhcId: createdUser.phcId,
-        title: 'New PHC User Registration Pending',
-        message: `${createdUser.fullName} (${createdUser.phcName}) registered as ${createdUser.role} and awaits verification.`,
+        recipientPhcId: admin.phcId || matchedPhc.id,
+        senderPhcId: matchedPhc.id,
+        title: 'New PHC Registration Pending Approval',
+        message: `${createdUser.fullName} (${matchedPhc.name}) registered requesting ${requestedRole} access and awaits Super Admin approval.`,
         notificationType: 'USER_APPROVAL_PENDING',
       });
     }
@@ -151,9 +174,9 @@ router.post('/register', async (req, res, next) => {
     await addAuditLog({
       actorUserId: createdUser.id,
       actorEmail: createdUser.email,
-      actorRole: createdUser.role,
-      phcId: createdUser.phcId,
-      district: createdUser.district,
+      actorRole: createdUser.requestedRole,
+      phcId: matchedPhc.id,
+      district: matchedPhc.district,
       action: 'USER_REGISTERED_PENDING',
       entityType: 'USER',
       entityId: createdUser.id,
@@ -162,8 +185,8 @@ router.post('/register', async (req, res, next) => {
     res.status(201).json({
       ok: true,
       message:
-        'Registration submitted. Your account is pending District Admin verification before you can access MediGrid.',
-      user: sanitizeUser(createdUser),
+        'Your MediGrid account has been created successfully. Your registration is pending approval by the Super Admin. You will receive access after your account has been verified.',
+      user: sanitizeUser(normalizeUserRecord(createdUser)),
     });
   } catch (err) {
     next(err);
@@ -183,7 +206,8 @@ router.post('/login', async (req, res, next) => {
     let token = null;
     let userProfile = null;
 
-    if (dataSource === 'supabase' && hasSupabaseAuthConfig && getSupabaseClient()) {
+    // Strictly use Supabase Auth when Supabase Auth is configured (no demo fallback on auth failure)
+    if (hasSupabaseAuthConfig && getSupabaseClient()) {
       const supabase = getSupabaseClient();
       const { data: authRes, error: authErr } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
@@ -204,44 +228,54 @@ router.post('/login', async (req, res, next) => {
       }
       userProfile = found;
       const ttl = rememberMe ? 60 * 60 * 24 * 14 : 60 * 60 * 12;
-      token = signSessionToken({ sub: found.id, role: found.role, phcId: found.phcId }, ttl);
+      token = signSessionToken(
+        { sub: found.id, role: normalizeRole(found.role), phcId: found.phcId },
+        ttl
+      );
     }
 
-    if (userProfile.verificationStatus !== 'APPROVED') {
+    const normalized = normalizeUserRecord(userProfile);
+    const status = normalizeApprovalStatus(normalized.approvalStatus);
+
+    if (status !== 'approved') {
       const msg =
-        userProfile.verificationStatus === 'PENDING'
-          ? 'Your account is pending verification by your District Admin.'
-          : userProfile.verificationStatus === 'SUSPENDED'
-            ? 'Your account has been suspended. Contact your District Admin.'
-            : 'Your registration was rejected by the District Admin.';
+        status === 'pending'
+          ? 'Your MediGrid registration is pending approval by the Super Admin.'
+          : status === 'suspended'
+            ? 'Your account has been suspended by the Super Admin.'
+            : 'Your registration was rejected by the Super Admin.';
       return res.status(403).json({
         error: msg,
-        verificationStatus: userProfile.verificationStatus,
+        approvalStatus: status,
+        verificationStatus: status.toUpperCase(),
+        rejectionReason: normalized.rejectionReason || '',
+        email: normalized.email,
       });
     }
 
     await addAuditLog({
-      actorUserId: userProfile.id,
-      actorEmail: userProfile.email,
-      actorRole: userProfile.role,
-      phcId: userProfile.phcId,
-      district: userProfile.district,
+      actorUserId: normalized.id,
+      actorEmail: normalized.email,
+      actorRole: normalized.role,
+      phcId: normalized.phcId,
+      district: normalized.district,
       action: 'USER_LOGIN',
       entityType: 'SESSION',
-      entityId: userProfile.id,
+      entityId: normalized.id,
     });
 
     res.json({
       token,
-      user: sanitizeUser(userProfile),
+      user: sanitizeUser(normalized),
       dataSource,
+      authMode: hasSupabaseAuthConfig ? 'supabase_auth' : 'demo_auth',
     });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/logout', requireAuth, async (req, res, next) => {
+router.post('/logout', authenticateUser, async (req, res, next) => {
   try {
     await addAuditLog({
       actorUserId: req.user.id,
@@ -287,7 +321,7 @@ router.post('/forgot-password', async (req, res, next) => {
     res.json({
       ok: true,
       message: 'If an account matches this email, a password reset link has been generated.',
-      ...(env.nodeEnv !== 'production' && demoResetToken ? { demoResetToken } : {}),
+      ...(demoResetToken ? { demoResetToken } : {}),
     });
   } catch (err) {
     next(err);
@@ -347,10 +381,12 @@ router.post('/reset-password', async (req, res, next) => {
   }
 });
 
-router.get('/me', requireAuth, (req, res) => {
+router.get('/me', authenticateUser, requireApprovedUser, (req, res) => {
+  const status = getDataSourceStatus();
   res.json({
     user: req.user,
-    ...getDataSourceStatus(),
+    ...status,
+    authMode: hasSupabaseAuthConfig ? 'supabase_auth' : 'demo_auth',
   });
 });
 

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Sparkles,
   AlertCircle,
+  FlaskConical,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -22,13 +23,14 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [adminModeHint, setAdminModeHint] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [demoAccounts, setDemoAccounts] = useState([]);
 
   useEffect(() => {
     if (user) {
-      navigate('/', { replace: true });
+      navigate(user.role === 'super_admin' ? '/admin/dashboard' : '/', { replace: true });
     }
   }, [user, navigate]);
 
@@ -50,9 +52,24 @@ export default function Login() {
     }
     setLoading(true);
     try {
-      await login({ email: email.trim(), password, rememberMe });
-      navigate('/', { replace: true });
+      const loggedInUser = await login({ email: email.trim(), password, rememberMe });
+      navigate(loggedInUser.role === 'super_admin' ? '/admin/dashboard' : '/', {
+        replace: true,
+      });
     } catch (err) {
+      const status = err.approvalStatus?.toLowerCase();
+      if (status === 'pending') {
+        navigate('/pending-approval', { state: { email: email.trim() } });
+        return;
+      }
+      if (status === 'rejected') {
+        navigate('/rejected', { state: { reason: err.rejectionReason } });
+        return;
+      }
+      if (status === 'suspended') {
+        navigate('/suspended', { state: { reason: err.rejectionReason } });
+        return;
+      }
       setError(err.message || 'Sign in failed.');
     } finally {
       setLoading(false);
@@ -62,12 +79,21 @@ export default function Login() {
   const fillDemoAccount = (acc) => {
     setEmail(acc.email);
     setPassword('MediGrid@2026');
+    setAdminModeHint(acc.role === 'super_admin');
     setError('');
+  };
+
+  const handleAdminLinkClick = () => {
+    setAdminModeHint(true);
+    setError('');
+    const superDemo = demoAccounts.find((a) => a.role === 'super_admin');
+    if (superDemo && !email) {
+      setEmail(superDemo.email);
+    }
   };
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-slate-50 via-teal-50/40 to-sky-50 px-4 py-10 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950">
-      {/* Subtle healthcare grid background graphics */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-40 dark:opacity-20">
         <svg className="absolute -left-24 -top-24 h-96 w-96 text-teal-200 dark:text-teal-900" viewBox="0 0 200 200" fill="currentColor">
           <path d="M80 20h40v60h60v40h-60v60H80v-60H20V80h60z" />
@@ -105,23 +131,50 @@ export default function Login() {
           <div className="mt-8 space-y-3 rounded-2xl bg-white/10 p-4 text-xs backdrop-blur-sm">
             <div className="flex items-center gap-2 font-semibold text-teal-100">
               <ShieldCheck className="h-4 w-4 text-emerald-300" />
-              Role-Based Access Control
+              Super Admin Approval & RBAC
             </div>
             <p className="text-[11px] leading-relaxed text-teal-100/80">
-              Access is restricted to verified PHC Admins, Pharmacists, and authorized District
-              Admins. New registrations require District Admin verification.
+              New PHC staff and PHC Admin registrations require Super Admin verification before
+              accessing protected inventory dashboards.
             </p>
           </div>
         </div>
 
         {/* Right Form Panel */}
         <div className="p-7 sm:p-9 lg:col-span-7">
-          <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-            Sign in to MediGrid
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Enter your authorized PHC or District Admin credentials
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+                {adminModeHint ? 'Administrator Sign In' : 'Sign in to MediGrid'}
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {adminModeHint
+                  ? 'Sign in with your Super Admin credentials to manage approvals & PHCs'
+                  : 'Enter your Super Admin, PHC Admin, or Pharmacist credentials'}
+              </p>
+            </div>
+            {demoAccounts.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold uppercase text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                <FlaskConical className="h-3 w-3" /> Demo Auth Mode
+              </span>
+            )}
+          </div>
+
+          {adminModeHint && (
+            <div className="mt-3 flex items-center justify-between rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs text-teal-900 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200">
+              <span className="flex items-center gap-1.5 font-semibold">
+                <ShieldCheck className="h-4 w-4 text-teal-600" />
+                Super Admin Portal Access
+              </span>
+              <button
+                type="button"
+                onClick={() => setAdminModeHint(false)}
+                className="text-[11px] font-semibold underline"
+              >
+                Standard view
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
@@ -130,7 +183,7 @@ export default function Login() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Email Address
@@ -142,7 +195,7 @@ export default function Login() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin.jaipur@medigrid.demo"
+                  placeholder="superadmin@medigrid.demo"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
@@ -204,29 +257,39 @@ export default function Login() {
               ) : (
                 <>
                   <LogIn className="h-4 w-4" />
-                  Sign In
+                  {adminModeHint ? 'Sign In as Administrator' : 'Sign In'}
                 </>
               )}
             </button>
           </form>
 
-          <p className="mt-5 text-center text-xs text-slate-500 dark:text-slate-400">
-            Authorized PHC staff without an account?{' '}
-            <Link
-              to="/register"
-              className="font-semibold text-teal-700 hover:underline dark:text-teal-400"
-            >
-              Register for PHC Access
-            </Link>
-          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              New PHC staff?{' '}
+              <Link
+                to="/register"
+                className="font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              >
+                Register here
+              </Link>
+            </span>
 
-          {/* Demo Helper (shown only in dev/demo mode) */}
+            <button
+              type="button"
+              onClick={handleAdminLinkClick}
+              className="font-semibold text-slate-700 hover:text-teal-700 hover:underline dark:text-slate-300 dark:hover:text-teal-400"
+            >
+              Administrator? Sign in here
+            </button>
+          </div>
+
+          {/* Demo Auth Quick-Fill (Shown ONLY in Demo Auth Mode when Supabase is not configured) */}
           {demoAccounts.length > 0 && (
-            <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800/50 dark:bg-amber-950/30">
+            <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800/50 dark:bg-amber-950/30">
               <div className="mb-2 flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Dev / Demo Quick Login (Password: MediGrid@2026)
+                  Demo Auth Quick-Fill (Password: MediGrid@2026)
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -235,18 +298,24 @@ export default function Login() {
                     key={acc.email}
                     type="button"
                     onClick={() => fillDemoAccount(acc)}
-                    className="rounded-lg border border-amber-200/80 bg-white px-2.5 py-1.5 text-left text-[11px] transition hover:border-teal-400 hover:bg-teal-50/40 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-teal-500"
+                    className={`rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition hover:border-teal-400 ${
+                      acc.role === 'super_admin'
+                        ? 'border-teal-300 bg-teal-50/70 dark:border-teal-700 dark:bg-teal-950/50'
+                        : 'border-amber-200/80 bg-white dark:border-slate-700 dark:bg-slate-800'
+                    }`}
                   >
                     <div className="flex items-center justify-between font-semibold text-slate-900 dark:text-white">
-                      <span className="truncate">{acc.phcName}</span>
+                      <span className="truncate">{acc.fullName}</span>
                       <span
-                        className={`ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold ${
-                          acc.verificationStatus === 'PENDING'
+                        className={`ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          acc.approvalStatus === 'pending'
                             ? 'bg-amber-100 text-amber-800'
-                            : 'bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-300'
+                            : acc.role === 'super_admin'
+                              ? 'bg-teal-600 text-white'
+                              : 'bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-300'
                         }`}
                       >
-                        {acc.verificationStatus === 'PENDING' ? 'PENDING' : acc.role}
+                        {acc.approvalStatus === 'pending' ? 'pending' : acc.role}
                       </span>
                     </div>
                     <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">

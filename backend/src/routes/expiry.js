@@ -2,7 +2,7 @@ import express from 'express';
 import { getAllData } from '../db/repository.js';
 import { buildForecasts } from '../services/forecastService.js';
 import { buildExpiryReport } from '../services/expiryService.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -10,12 +10,9 @@ router.use(requireAuth);
 router.get('/', async (req, res, next) => {
   try {
     const rawData = await getAllData();
+    const isSuperAdmin = normalizeRole(req.user.role) === 'super_admin';
     const allowedIds = new Set(
-      req.user.role === 'DISTRICT_ADMIN'
-        ? rawData.phcs
-            .filter((p) => p.district.toLowerCase() === req.user.district.toLowerCase())
-            .map((p) => p.id)
-        : [req.user.phcId]
+      isSuperAdmin ? rawData.phcs.map((p) => p.id) : [req.user.phcId]
     );
 
     const scopedData = {

@@ -10,7 +10,7 @@ import {
   confirmDispatch,
   confirmReceipt,
 } from '../services/exchangeService.js';
-import { requireAuth, requireRole } from '../middleware/auth.js';
+import { requireAuth, requireRole, normalizeRole } from '../middleware/auth.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -25,11 +25,8 @@ router.get('/', async (req, res, next) => {
     const batchMap = new Map(data.batches.map((b) => [b.id, b]));
 
     const isDistrictScoped = (phcAId, phcBId) => {
-      if (req.user.role === 'DISTRICT_ADMIN') {
-        const dA = phcMap.get(phcAId)?.district?.toLowerCase();
-        const dB = phcMap.get(phcBId)?.district?.toLowerCase();
-        const myD = req.user.district.toLowerCase();
-        return dA === myD || dB === myD;
+      if (normalizeRole(req.user.role) === 'super_admin') {
+        return true;
       }
       return phcAId === req.user.phcId || phcBId === req.user.phcId;
     };
@@ -149,7 +146,7 @@ router.post('/:id/request-approval', async (req, res) => {
   }
 });
 
-router.post('/:id/approve', requireRole('DISTRICT_ADMIN'), async (req, res) => {
+router.post('/:id/approve', requireRole('super_admin'), async (req, res) => {
   try {
     const exchange = await approveExchange({ exchangeId: req.params.id, user: req.user });
     res.json({ exchange });

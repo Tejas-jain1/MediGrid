@@ -8,8 +8,12 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
+import PendingApproval from './pages/PendingApproval';
+import RejectedRegistration from './pages/RejectedRegistration';
+import AccountSuspended from './pages/AccountSuspended';
 import Profile from './pages/Profile';
 import Dashboard from './pages/Dashboard';
+import AdminDashboard from './pages/AdminDashboard';
 import PhcManagement from './pages/PhcManagement';
 import Inventory from './pages/Inventory';
 import ExpiryPrevention from './pages/ExpiryPrevention';
@@ -37,6 +41,16 @@ function ProtectedShell({ children, scenario, setScenario, theme, toggleTheme, t
     return <Navigate to="/login" replace />;
   }
 
+  if (user.approvalStatus === 'pending') {
+    return <Navigate to="/pending-approval" replace />;
+  }
+  if (user.approvalStatus === 'rejected') {
+    return <Navigate to="/rejected" replace />;
+  }
+  if (user.approvalStatus === 'suspended') {
+    return <Navigate to="/suspended" replace />;
+  }
+
   return (
     <Layout
       scenario={scenario}
@@ -53,9 +67,9 @@ function ProtectedShell({ children, scenario, setScenario, theme, toggleTheme, t
   );
 }
 
-function DistrictAdminRoute({ children }) {
+function SuperAdminRoute({ children }) {
   const { user } = useAuth();
-  if (user?.role !== 'DISTRICT_ADMIN') {
+  if (user?.role !== 'super_admin') {
     return <Navigate to="/" replace />;
   }
   return children;
@@ -78,11 +92,14 @@ function AppRoutes({ scenario, setScenario, theme, toggleTheme }) {
 
   return (
     <Routes>
-      {/* Public Authentication Routes */}
+      {/* Public Authentication & Status Routes */}
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/pending-approval" element={<PendingApproval />} />
+      <Route path="/rejected" element={<RejectedRegistration />} />
+      <Route path="/suspended" element={<AccountSuspended />} />
 
       {/* Protected Authenticated Routes */}
       <Route
@@ -97,6 +114,22 @@ function AppRoutes({ scenario, setScenario, theme, toggleTheme }) {
           >
             <Routes>
               <Route path="/" element={<Dashboard {...sharedProps} />} />
+              <Route
+                path="/admin/dashboard"
+                element={
+                  <SuperAdminRoute>
+                    <AdminDashboard {...sharedProps} />
+                  </SuperAdminRoute>
+                }
+              />
+              <Route
+                path="/admin/users"
+                element={
+                  <SuperAdminRoute>
+                    <UserManagement {...sharedProps} />
+                  </SuperAdminRoute>
+                }
+              />
               <Route path="/phcs" element={<PhcManagement {...sharedProps} />} />
               <Route path="/inventory" element={<Inventory {...sharedProps} defaultTab="catalog" />} />
               <Route path="/batches" element={<Inventory {...sharedProps} defaultTab="batches" />} />
@@ -111,9 +144,9 @@ function AppRoutes({ scenario, setScenario, theme, toggleTheme }) {
               <Route
                 path="/users"
                 element={
-                  <DistrictAdminRoute>
+                  <SuperAdminRoute>
                     <UserManagement {...sharedProps} />
-                  </DistrictAdminRoute>
+                  </SuperAdminRoute>
                 }
               />
               <Route path="/profile" element={<Profile />} />

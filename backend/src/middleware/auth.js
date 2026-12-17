@@ -3,6 +3,36 @@ import { getSupabaseClient } from '../db/supabase.js';
 import { findUserById } from '../db/repository.js';
 import { sanitizeUser, verifySessionToken } from '../utils/security.js';
 
+export function normalizeRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'super_admin' || r === 'district_admin') return 'super_admin';
+  if (r === 'phc_admin') return 'phc_admin';
+  if (r === 'phc_staff' || r === 'pharmacist') return 'phc_staff';
+  return 'phc_staff';
+}
+
+export function normalizeApprovalStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  if (s === 'approved') return 'approved';
+  if (s === 'rejected') return 'rejected';
+  if (s === 'suspended') return 'suspended';
+  return 'pending';
+}
+
+export function normalizeUserRecord(user) {
+  if (!user) return null;
+  const role = normalizeRole(user.role);
+  const requestedRole = normalizeRole(user.requestedRole || user.role);
+  const approvalStatus = normalizeApprovalStatus(user.approvalStatus || user.verificationStatus);
+  return {
+    ...user,
+    role,
+    requestedRole,
+    approvalStatus,
+    verificationStatus: approvalStatus.toUpperCase(),
+  };
+}
+
 export function extractToken(req) {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -17,27 +47,22 @@ export function extractToken(req) {
 export async function resolveUserFromToken(token) {
   if (!token) return null;
 
-  // 1. Try Supabase Auth JWT if configured
+  // Strictly use Supabase Auth when Supabase Auth is configured (no silent demo fallback)
   if (hasSupabaseAuthConfig && getSupabaseClient()) {
-    try {
-      const { data, error } = await getSupabaseClient().auth.getUser(token);
-      if (!error && data?.user) {
-        const profile = await findUserById(data.user.id);
-        if (profile) return profile;
-      }
-    } catch {
-      // fall through to local session verification if token is local
-    }
+    const { data, error } = await getSupabaseClient().auth.getUser(token);
+    if (error || !data?.user) return null;
+    const profile = await findUserById(data.user.id);
+    return normalizeUserRecord(profile);
   }
 
-  // 2. Verify HMAC-signed MediGrid session token
+  // Demo Auth Mode (when Supabase is not configured)
   const payload = verifySessionToken(token);
   if (!payload?.sub) return null;
   const user = await findUserById(payload.sub);
-  return user || null;
+  return normalizeUserRecord(user);
 }
 
-export async function requireAuth(req, res, next) {
+export async function authenticateUser(req, res, next) {
   try {
     const token = extractToken(req);
     if (!token) {
@@ -49,19 +74,6 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
     }
 
-    if (user.verificationStatus !== 'APPROVED') {
-      const statusMsg =
-        user.verificationStatus === 'PENDING'
-          ? 'Your account is pending District Admin verification.'
-          : user.verificationStatus === 'SUSPENDED'
-            ? 'Your account has been suspended by a District Admin.'
-            : 'Your registration was rejected by a District Admin.';
-      return res.status(403).json({
-        error: statusMsg,
-        verificationStatus: user.verificationStatus,
-      });
-    }
-
     req.user = sanitizeUser(user);
     req.authToken = token;
     next();
@@ -70,24 +82,81 @@ export async function requireAuth(req, res, next) {
   }
 }
 
+export function requireApprovedUser(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  const status = normalizeApprovalStatus(req.user.approvalStatus);
+  if (status !== 'approved') {
+    const statusMsg =
+      status === 'pending'
+        ? 'Your MediGrid registration is pending approval by the Super Admin.'
+        : status === 'suspended'
+          ? 'Your account has been suspended by the Super Admin.'
+          : 'Your registration was rejected by the Super Admin.';
+    return res.status(403).json({
+      error: statusMsg,
+      approvalStatus: status,
+      verificationStatus: status.toUpperCase(),
+      rejectionReason: req.user.rejectionReason || '',
+    });
+  }
+  next();
+}
+
+// Combined middleware matching existing routes
+export function requireAuth(req, res, next) {
+  authenticateUser(req, res, (err) => {
+    if (err) return next(err);
+    requireApprovedUser(req, res, next);
+  });
+}
+
+export function requireSuperAdmin(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  if (normalizeRole(req.user.role) !== 'super_admin') {
+    return res.status(403).json({
+      error: 'Access denied. Super Admin privileges are required.',
+    });
+  }
+  next();
+}
+
 export function requireRole(...allowedRoles) {
+  const normalizedAllowed = allowedRoles.map(normalizeRole);
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
-    if (!allowedRoles.includes(req.user.role)) {
+    const userRole = normalizeRole(req.user.role);
+    if (!normalizedAllowed.includes(userRole)) {
       return res.status(403).json({
-        error: `Access denied. Required role: ${allowedRoles.join(' or ')}.`,
+        error: `Access denied. Required role: ${normalizedAllowed.join(' or ')}.`,
       });
     }
     next();
   };
 }
 
-export function canAccessPhc(user, phcId, phcDistrict = null) {
+export function canAccessPhc(user, phcId) {
   if (!user) return false;
-  if (user.role === 'DISTRICT_ADMIN') {
-    return phcDistrict ? phcDistrict.toLowerCase() === user.district.toLowerCase() : false;
-  }
+  if (normalizeRole(user.role) === 'super_admin') return true;
   return user.phcId === phcId;
+}
+
+export function requirePhcAccess(paramOrBodyField = 'id') {
+  return (req, res, next) => {
+    if (!req.user) return res.status(401).json({ error: 'Authentication required.' });
+    if (normalizeRole(req.user.role) === 'super_admin') return next();
+    const targetPhcId =
+      req.params?.[paramOrBodyField] || req.query?.phcId || req.body?.phcId;
+    if (targetPhcId && targetPhcId !== req.user.phcId) {
+      return res.status(403).json({
+        error: `Forbidden: You do not have access to PHC ${targetPhcId}.`,
+      });
+    }
+    next();
+  };
 }

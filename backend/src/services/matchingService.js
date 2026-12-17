@@ -92,12 +92,15 @@ async function notifyPhcUsers({
   relatedMatchId = null,
 }) {
   const data = await getAllData();
-  const recipients = data.users.filter(
-    (u) =>
-      u.verificationStatus === 'APPROVED' &&
+  const recipients = data.users.filter((u) => {
+    const status = String(u.approvalStatus || u.verificationStatus || '').toLowerCase();
+    const role = String(u.role || '').toLowerCase();
+    return (
+      status === 'approved' &&
       u.phcId === recipientPhcId &&
-      (u.role === 'PHC_ADMIN' || u.role === 'PHARMACIST')
-  );
+      (role === 'phc_admin' || role === 'phc_staff' || role === 'pharmacist')
+    );
+  });
 
   if (recipients.length === 0) {
     await createNotification({
