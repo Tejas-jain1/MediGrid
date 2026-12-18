@@ -1,4 +1,10 @@
-export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/$/, '');
+const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+export const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/api` : '/api')
+).replace(/\/$/, '');
 
 export function getStoredToken() {
   try {
@@ -8,15 +14,31 @@ export function getStoredToken() {
   }
 }
 
-export function setStoredToken(token, rememberMe = true) {
+export function getStoredRefreshToken() {
+  try {
+    return (
+      localStorage.getItem('medigrid-refresh-token') ||
+      sessionStorage.getItem('medigrid-refresh-token') ||
+      ''
+    );
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredToken(token, rememberMe = true, refreshToken = undefined) {
   try {
     localStorage.removeItem('medigrid-token');
     sessionStorage.removeItem('medigrid-token');
+    if (refreshToken !== undefined) {
+      localStorage.removeItem('medigrid-refresh-token');
+      sessionStorage.removeItem('medigrid-refresh-token');
+    }
     if (token) {
-      if (rememberMe) {
-        localStorage.setItem('medigrid-token', token);
-      } else {
-        sessionStorage.setItem('medigrid-token', token);
+      const storage = rememberMe ? localStorage : sessionStorage;
+      storage.setItem('medigrid-token', token);
+      if (refreshToken) {
+        storage.setItem('medigrid-refresh-token', refreshToken);
       }
     }
   } catch {
@@ -29,6 +51,7 @@ async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
       'Content-Type': 'application/json',
+      ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {}),
     },

@@ -1,6 +1,6 @@
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 
-// Shared event bus for real-time SSE notification push across connected browsers/devices
+// In-isolate event bus (Realtime Postgres Changes handles cross-device sync in Supabase)
 export const notificationBus = new EventEmitter();
 notificationBus.setMaxListeners(200);
 

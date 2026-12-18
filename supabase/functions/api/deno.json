@@ -1,0 +1,9 @@
+{
+  "imports": {
+    "express": "npm:express@4.21.2",
+    "cors": "npm:cors@2.8.5",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.49.4",
+    "@google/genai": "npm:@google/genai@0.14.0",
+    "zod": "npm:zod@4.6.7"
+  }
+}

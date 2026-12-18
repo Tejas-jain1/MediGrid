@@ -38,6 +38,7 @@ export default function Layout({
   onResetDemo,
   theme,
   onToggleTheme,
+  realtimeStatus = 'offline',
 }) {
   const { user, dataSource, authMode, logout } = useAuth();
   const { notifications, unreadCount, toasts, dismissToast, markRead, markAllRead } =
@@ -214,6 +215,16 @@ export default function Layout({
             >
               {authMode === 'supabase_auth' ? 'Supabase Auth' : 'Demo Auth'}
             </span>
+
+            {realtimeStatus === 'live' && (
+              <span
+                className="hidden items-center gap-1.5 rounded-full bg-teal-50 px-2.5 py-0.5 text-[10px] font-bold uppercase text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 lg:inline-flex"
+                title="Connected to Supabase Realtime — dashboard updates sync live"
+              >
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                Live Sync
+              </span>
+            )}
 
             <form onSubmit={handleSearchSubmit} className="relative hidden md:block">
               <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />

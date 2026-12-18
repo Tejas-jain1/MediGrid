@@ -275,13 +275,13 @@ export default function Login() {
             </button>
           </div>
 
-          {/* Demo Auth Quick-Fill (Shown ONLY in Demo Auth Mode when Supabase is not configured) */}
+          {/* Demo Quick-Fill Accounts */}
           {demoAccounts.length > 0 && (
             <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800/50 dark:bg-amber-950/30">
               <div className="mb-2 flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Demo Auth Quick-Fill (Password: MediGrid@2026)
+                  Demo Quick-Fill (Password: MediGrid@2026)
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">

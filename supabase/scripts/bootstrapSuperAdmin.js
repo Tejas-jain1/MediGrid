@@ -14,7 +14,7 @@ const adminPassword = (process.env.BOOTSTRAP_ADMIN_PASSWORD || '').trim();
 const adminName = (process.env.BOOTSTRAP_ADMIN_NAME || 'MediGrid Super Admin').trim();
 
 if (!supabaseUrl || !serviceKey) {
-  console.error('ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in backend/.env');
+  console.error('ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in supabase/.env');
   process.exit(1);
 }
 

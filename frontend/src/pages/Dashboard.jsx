@@ -34,10 +34,17 @@ import StatusBadge from '../components/StatusBadge';
 import PhcMap from '../components/PhcMap';
 import AiInsightModal from '../components/AiInsightModal';
 
-export default function Dashboard({ scenario, refreshKey, onDataSource }) {
+export default function Dashboard({ scenario, refreshKey, triggerRefresh, onDataSource }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [pendingUsers, setPendingUsers] = useState([]);
+  const [medicines, setMedicines] = useState([]);
+  const [batches, setBatches] = useState([]);
+  const [consForm, setConsForm] = useState({ medicineId: '', unitsConsumed: '' });
+  const [batchForm, setBatchForm] = useState({ batchId: '', quantity: '' });
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickFeedback, setQuickFeedback] = useState('');
+  const [quickError, setQuickError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -46,17 +53,34 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    const promises = [api.getDashboard(scenario)];
+    const promises = [api.getDashboard(scenario), api.getMedicines(scenario)];
     if (user?.role === 'super_admin') {
       promises.push(api.getPendingUsers());
+    } else if (user?.phcId) {
+      promises.push(api.getBatches({ phcId: user.phcId }));
     }
 
     Promise.all(promises)
-      .then(([res, pendRes]) => {
+      .then(([res, medRes, thirdRes]) => {
         if (!cancelled) {
           setData(res);
           onDataSource?.(res.dataSource);
-          if (pendRes) setPendingUsers(pendRes.users || []);
+          const meds = medRes?.medicines || [];
+          setMedicines(meds);
+          setConsForm((prev) => ({
+            ...prev,
+            medicineId: prev.medicineId || meds[0]?.id || '',
+          }));
+          if (user?.role === 'super_admin') {
+            setPendingUsers(thirdRes?.users || []);
+          } else {
+            const phcBatches = thirdRes?.batches || [];
+            setBatches(phcBatches);
+            setBatchForm((prev) => ({
+              ...prev,
+              batchId: prev.batchId || phcBatches[0]?.id || '',
+            }));
+          }
           setError('');
         }
       })
@@ -69,7 +93,46 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
     return () => {
       cancelled = true;
     };
-  }, [scenario, refreshKey, onDataSource, user?.role]);
+  }, [scenario, refreshKey, onDataSource, user?.role, user?.phcId]);
+
+  const handleQuickConsumption = async (e) => {
+    e.preventDefault();
+    if (!consForm.medicineId || consForm.unitsConsumed === '') return;
+    setQuickSaving(true);
+    setQuickError('');
+    setQuickFeedback('');
+    try {
+      await api.logConsumption({
+        medicineId: consForm.medicineId,
+        unitsConsumed: Number(consForm.unitsConsumed),
+      });
+      setConsForm((prev) => ({ ...prev, unitsConsumed: '' }));
+      setQuickFeedback('Daily consumption saved and synced in real time.');
+      triggerRefresh?.();
+    } catch (err) {
+      setQuickError(err.message);
+    } finally {
+      setQuickSaving(false);
+    }
+  };
+
+  const handleQuickBatchUpdate = async (e) => {
+    e.preventDefault();
+    if (!batchForm.batchId || batchForm.quantity === '') return;
+    setQuickSaving(true);
+    setQuickError('');
+    setQuickFeedback('');
+    try {
+      await api.updateBatch(batchForm.batchId, { quantity: Number(batchForm.quantity) });
+      setBatchForm((prev) => ({ ...prev, quantity: '' }));
+      setQuickFeedback('Batch stock updated and synced to Admin in real time.');
+      triggerRefresh?.();
+    } catch (err) {
+      setQuickError(err.message);
+    } finally {
+      setQuickSaving(false);
+    }
+  };
 
   const handleExplainAlert = async (alert) => {
     setAiModal({ open: true, loading: true, insight: null, error: '' });
@@ -187,6 +250,133 @@ export default function Dashboard({ scenario, refreshKey, onDataSource }) {
           tone="teal"
         />
       </div>
+
+      {/* Quick PHC Data Update Panel (Synced in Real Time to Admin) */}
+      {!isDistrictAdmin && user?.phcId && (
+        <div className="rounded-2xl border border-teal-200/80 bg-white p-5 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Quick PHC Data Update
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Updates submitted here are saved to Supabase and visible on the Admin Dashboard in real time
+              </p>
+            </div>
+            <Link
+              to="/inventory"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+            >
+              Full Inventory <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          {quickFeedback && (
+            <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              {quickFeedback}
+            </div>
+          )}
+          {quickError && (
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+              {quickError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <form
+              onSubmit={handleQuickConsumption}
+              className="flex flex-wrap items-end gap-2.5 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+            >
+              <div className="min-w-[160px] flex-1">
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Log Today&apos;s Consumption
+                </label>
+                <select
+                  value={consForm.medicineId}
+                  onChange={(e) => setConsForm((p) => ({ ...p, medicineId: e.target.value }))}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  {medicines.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="w-28">
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Units Used
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={consForm.unitsConsumed}
+                  onChange={(e) => setConsForm((p) => ({ ...p, unitsConsumed: e.target.value }))}
+                  placeholder="e.g. 25"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={quickSaving || medicines.length === 0}
+                className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+              >
+                Save Consumption
+              </button>
+            </form>
+
+            {user?.role === 'phc_admin' && (
+              <form
+                onSubmit={handleQuickBatchUpdate}
+                className="flex flex-wrap items-end gap-2.5 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+              >
+                <div className="min-w-[160px] flex-1">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Update Batch Stock
+                  </label>
+                  <select
+                    value={batchForm.batchId}
+                    onChange={(e) => setBatchForm((p) => ({ ...p, batchId: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    {batches.length === 0 ? (
+                      <option value="">No batches yet</option>
+                    ) : (
+                      batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.batchNumber} ({b.medicineName}: {b.quantity})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div className="w-28">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    New Quantity
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={batchForm.quantity}
+                    onChange={(e) => setBatchForm((p) => ({ ...p, quantity: e.target.value }))}
+                    placeholder="e.g. 400"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={quickSaving || batches.length === 0}
+                  className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-teal-700 dark:hover:bg-teal-600"
+                >
+                  Update Stock
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* District Admin Widgets: Pending Registrations & Demand vs Surplus */}
       {isDistrictAdmin && (

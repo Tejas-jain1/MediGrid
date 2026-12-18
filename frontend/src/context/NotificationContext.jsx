@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, API_BASE, getStoredToken } from '../api/client';
+import { api } from '../api/client';
 import { useAuth } from './AuthContext';
 import { hasFrontendSupabase, supabaseFrontend } from '../lib/supabase';
 
@@ -33,7 +33,6 @@ export function NotificationProvider({ children }) {
       setNotifications(incoming);
       setUnreadCount(res.unreadCount || 0);
 
-      // Show toast if a brand new unread notification arrived after initial load
       if (seenIdsRef.current.size > 0) {
         for (const n of incoming) {
           if (!n.isRead && !seenIdsRef.current.has(n.id)) {
@@ -59,34 +58,13 @@ export function NotificationProvider({ children }) {
 
     fetchNotifications();
 
-    // 1. Real-time Server-Sent Events stream from backend (cross-device in both Demo & Supabase modes)
-    const token = getStoredToken();
-    let es = null;
-    if (token) {
-      es = new EventSource(`${API_BASE}/notifications/stream?token=${encodeURIComponent(token)}`);
-      es.addEventListener('notification', (event) => {
-        try {
-          const notif = JSON.parse(event.data);
-          if (!seenIdsRef.current.has(notif.id)) {
-            seenIdsRef.current.add(notif.id);
-            setNotifications((prev) => [notif, ...prev]);
-            setUnreadCount((c) => c + 1);
-            pushToast(notif);
-          }
-        } catch {
-          // ignore parse errors
-        }
-      });
-    }
-
-    // 2. Supabase Realtime subscription when frontend Supabase keys are configured
     let sbChannel = null;
     if (hasFrontendSupabase && supabaseFrontend) {
       sbChannel = supabaseFrontend
         .channel(`notifications-${user.id}`)
         .on(
           'postgres_changes',
-          { event: 'INSERT', schema: 'public', table: 'notifications' },
+          { event: '*', schema: 'public', table: 'notifications' },
           () => {
             fetchNotifications();
           }
@@ -94,11 +72,9 @@ export function NotificationProvider({ children }) {
         .subscribe();
     }
 
-    // 3. Polling fallback every 7 seconds for resilience
-    const interval = setInterval(fetchNotifications, 7000);
+    const interval = setInterval(fetchNotifications, 15000);
 
     return () => {
-      es?.close();
       if (sbChannel && supabaseFrontend) {
         supabaseFrontend.removeChannel(sbChannel);
       }

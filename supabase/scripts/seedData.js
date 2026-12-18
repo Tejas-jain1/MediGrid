@@ -1,4 +1,4 @@
-import { hashPassword } from '../utils/security.js';
+import { hashPassword } from './security.js';
 
 function isoDateOffset(daysOffset) {
   const d = new Date();

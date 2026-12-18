@@ -1,27 +1,19 @@
 import express from 'express';
-import { env, hasSupabaseAuthConfig } from '../config/env.js';
+import { env } from '../config/env.js';
 import { getSupabaseClient } from '../db/supabase.js';
 import {
   getAllData,
   findUserByEmail,
   findUserById,
   createUserProfile,
-  updateUserProfile,
   createNotification,
   addAuditLog,
   getDataSourceStatus,
 } from '../db/repository.js';
-import {
-  hashPassword,
-  verifyPassword,
-  signSessionToken,
-  verifySessionToken,
-  sanitizeUser,
-} from '../utils/security.js';
+import { sanitizeUser } from '../utils/security.js';
 import {
   authenticateUser,
   requireApprovedUser,
-  normalizeRole,
   normalizeApprovalStatus,
   normalizeUserRecord,
 } from '../middleware/auth.js';
@@ -36,17 +28,16 @@ import {
 
 const router = express.Router();
 
-router.get('/demo-accounts', async (req, res, next) => {
+router.get('/demo-accounts', async (_req, res, next) => {
   try {
-    const status = getDataSourceStatus();
-    // Only expose demo accounts when running in Demo Auth mode (never when Supabase Auth is active)
-    if (!status.isDemoData || hasSupabaseAuthConfig) {
-      return res.json({ enabled: false, authMode: 'supabase_auth', accounts: [] });
-    }
     const data = await getAllData();
-    const accounts = data.users
+    const accounts = (data.users || [])
       .map(normalizeUserRecord)
-      .filter((u) => u.approvalStatus === 'approved' || u.email.startsWith('pending.'))
+      .filter(
+        (u) =>
+          u.email.endsWith('@medigrid.demo') &&
+          (u.approvalStatus === 'approved' || u.email.startsWith('pending.'))
+      )
       .map((u) => ({
         fullName: u.fullName,
         email: u.email,
@@ -56,7 +47,7 @@ router.get('/demo-accounts', async (req, res, next) => {
         district: u.district,
         approvalStatus: u.approvalStatus,
       }));
-    res.json({ enabled: true, authMode: 'demo_auth', accounts });
+    res.json({ enabled: accounts.length > 0, authMode: 'supabase_auth', accounts });
   } catch (err) {
     next(err);
   }
@@ -99,7 +90,6 @@ router.post('/register', authLimiter, validateBody(registerSchema), async (req, 
       return res.status(400).json({ error: 'Password and Confirm Password do not match.' });
     }
 
-    // Security rule: public self-registration can NEVER grant super_admin / district_admin
     const rawRequested = String(reqRoleInput || role || 'phc_staff').trim().toLowerCase();
     if (rawRequested === 'super_admin' || rawRequested === 'district_admin') {
       return res.status(403).json({
@@ -120,51 +110,30 @@ router.post('/register', authLimiter, validateBody(registerSchema), async (req, 
     }
 
     const phone = String(contactNumber || mobile || '').trim();
-    const { dataSource } = getDataSourceStatus();
+    const supabase = getSupabaseClient();
+    const { data: authData, error: authErr } = await supabase.auth.admin.createUser({
+      email: cleanEmail,
+      password,
+      email_confirm: true,
+    });
+    if (authErr) throw authErr;
 
-    let createdUser;
-    if (dataSource === 'supabase' && hasSupabaseAuthConfig && getSupabaseClient()) {
-      const supabase = getSupabaseClient();
-      const { data: authData, error: authErr } = await supabase.auth.admin.createUser({
-        email: cleanEmail,
-        password,
-        email_confirm: true,
-      });
-      if (authErr) throw authErr;
-      createdUser = await createUserProfile({
-        id: authData.user.id,
-        fullName,
-        email: cleanEmail,
-        mobile: phone,
-        designation: designation || (requestedRole === 'phc_admin' ? 'PHC Admin' : 'PHC Pharmacist'),
-        role: 'phc_staff', // Safe baseline role until Super Admin approves
-        requestedRole,
-        phcId: matchedPhc.id,
-        phcName: phcName || matchedPhc.name,
-        district: district || matchedPhc.district,
-        state: state || matchedPhc.state || 'Rajasthan',
-        staffId: staffId || '',
-        approvalStatus: 'pending',
-      });
-    } else {
-      createdUser = await createUserProfile({
-        fullName,
-        email: cleanEmail,
-        mobile: phone,
-        designation: designation || (requestedRole === 'phc_admin' ? 'PHC Admin' : 'PHC Pharmacist'),
-        role: 'phc_staff',
-        requestedRole,
-        phcId: matchedPhc.id,
-        phcName: phcName || matchedPhc.name,
-        district: district || matchedPhc.district,
-        state: state || matchedPhc.state || 'Rajasthan',
-        staffId: staffId || '',
-        approvalStatus: 'pending',
-        passwordHash: hashPassword(password),
-      });
-    }
+    const createdUser = await createUserProfile({
+      id: authData.user.id,
+      fullName,
+      email: cleanEmail,
+      mobile: phone,
+      designation: designation || (requestedRole === 'phc_admin' ? 'PHC Admin' : 'PHC Pharmacist'),
+      role: 'phc_staff',
+      requestedRole,
+      phcId: matchedPhc.id,
+      phcName: phcName || matchedPhc.name,
+      district: district || matchedPhc.district,
+      state: state || matchedPhc.state || 'Rajasthan',
+      staffId: staffId || '',
+      approvalStatus: 'pending',
+    });
 
-    // Notify all approved Super Admins
     const superAdmins = allData.users
       .map(normalizeUserRecord)
       .filter((u) => u.role === 'super_admin' && u.approvalStatus === 'approved');
@@ -203,43 +172,24 @@ router.post('/register', authLimiter, validateBody(registerSchema), async (req, 
 
 router.post('/login', authLimiter, validateBody(loginSchema), async (req, res, next) => {
   try {
-    const { email, password, rememberMe } = req.body;
+    const { email, password } = req.body;
     if (!email || !password) {
       return res.status(400).json({ error: 'Email address and password are required.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const { dataSource } = getDataSourceStatus();
+    const supabase = getSupabaseClient();
+    const { data: authRes, error: authErr } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+    if (authErr || !authRes?.session) {
+      return res.status(401).json({ error: 'Invalid email address or password.' });
+    }
 
-    let token = null;
-    let userProfile = null;
-
-    // Strictly use Supabase Auth when Supabase Auth is configured (no demo fallback on auth failure)
-    if (hasSupabaseAuthConfig && getSupabaseClient()) {
-      const supabase = getSupabaseClient();
-      const { data: authRes, error: authErr } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
-      if (authErr || !authRes?.session) {
-        return res.status(401).json({ error: 'Invalid email address or password.' });
-      }
-      userProfile = await findUserById(authRes.user.id);
-      if (!userProfile) {
-        return res.status(404).json({ error: 'User profile not found.' });
-      }
-      token = authRes.session.access_token;
-    } else {
-      const found = await findUserByEmail(cleanEmail);
-      if (!found || !verifyPassword(password, found.passwordHash)) {
-        return res.status(401).json({ error: 'Invalid email address or password.' });
-      }
-      userProfile = found;
-      const ttl = rememberMe ? 60 * 60 * 24 * 14 : 60 * 60 * 12;
-      token = signSessionToken(
-        { sub: found.id, role: normalizeRole(found.role), phcId: found.phcId },
-        ttl
-      );
+    const userProfile = await findUserById(authRes.user.id);
+    if (!userProfile) {
+      return res.status(404).json({ error: 'User profile not found.' });
     }
 
     const normalized = normalizeUserRecord(userProfile);
@@ -273,10 +223,11 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res, n
     });
 
     res.json({
-      token,
+      token: authRes.session.access_token,
+      refreshToken: authRes.session.refresh_token,
       user: sanitizeUser(normalized),
-      dataSource,
-      authMode: hasSupabaseAuthConfig ? 'supabase_auth' : 'demo_auth',
+      dataSource: 'supabase',
+      authMode: 'supabase_auth',
     });
   } catch (err) {
     next(err);
@@ -307,29 +258,14 @@ router.post('/forgot-password', authLimiter, validateBody(forgotPasswordSchema),
     if (!email) return res.status(400).json({ error: 'Email address is required.' });
 
     const cleanEmail = email.trim().toLowerCase();
-    const { dataSource } = getDataSourceStatus();
-
-    if (dataSource === 'supabase' && hasSupabaseAuthConfig && getSupabaseClient()) {
-      const { error } = await getSupabaseClient().auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: `${env.frontendOrigin}/reset-password`,
-      });
-      if (error) throw error;
-      return res.json({
-        ok: true,
-        message: 'If an account matches this email, a password reset link has been sent.',
-      });
-    }
-
-    const found = await findUserByEmail(cleanEmail);
-    let demoResetToken = null;
-    if (found) {
-      demoResetToken = signSessionToken({ sub: found.id, purpose: 'password_reset' }, 900);
-    }
-
-    res.json({
+    const origin = req.headers.origin || env.frontendOrigin;
+    const { error } = await getSupabaseClient().auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: `${origin}/reset-password`,
+    });
+    if (error) throw error;
+    return res.json({
       ok: true,
-      message: 'If an account matches this email, a password reset link has been generated.',
-      ...(demoResetToken ? { demoResetToken } : {}),
+      message: 'If an account matches this email, a password reset link has been sent.',
     });
   } catch (err) {
     next(err);
@@ -349,41 +285,16 @@ router.post('/reset-password', authLimiter, validateBody(resetPasswordSchema), a
       return res.status(400).json({ error: 'Passwords do not match.' });
     }
 
-    const { dataSource } = getDataSourceStatus();
-    if (dataSource === 'supabase' && hasSupabaseAuthConfig && getSupabaseClient()) {
-      const supabase = getSupabaseClient();
-      const { data: userRes, error: userErr } = await supabase.auth.getUser(token);
-      if (userErr || !userRes?.user) {
-        return res.status(400).json({ error: 'Invalid or expired reset token.' });
-      }
-      const { error: updErr } = await supabase.auth.admin.updateUserById(userRes.user.id, {
-        password: newPassword,
-      });
-      if (updErr) throw updErr;
-      return res.json({ ok: true, message: 'Password updated successfully. You may now sign in.' });
+    const supabase = getSupabaseClient();
+    const { data: userRes, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userRes?.user) {
+      return res.status(400).json({ error: 'Invalid or expired reset token.' });
     }
-
-    const payload = verifySessionToken(token);
-    if (!payload || payload.purpose !== 'password_reset' || !payload.sub) {
-      return res.status(400).json({ error: 'Invalid or expired password reset token.' });
-    }
-
-    const user = await findUserById(payload.sub);
-    if (!user) return res.status(404).json({ error: 'Account not found.' });
-
-    await updateUserProfile(user.id, { passwordHash: hashPassword(newPassword) });
-    await addAuditLog({
-      actorUserId: user.id,
-      actorEmail: user.email,
-      actorRole: user.role,
-      phcId: user.phcId,
-      district: user.district,
-      action: 'PASSWORD_RESET',
-      entityType: 'USER',
-      entityId: user.id,
+    const { error: updErr } = await supabase.auth.admin.updateUserById(userRes.user.id, {
+      password: newPassword,
     });
-
-    res.json({ ok: true, message: 'Password updated successfully. You may now sign in.' });
+    if (updErr) throw updErr;
+    return res.json({ ok: true, message: 'Password updated successfully. You may now sign in.' });
   } catch (err) {
     next(err);
   }
@@ -394,7 +305,7 @@ router.get('/me', authenticateUser, requireApprovedUser, (req, res) => {
   res.json({
     user: req.user,
     ...status,
-    authMode: hasSupabaseAuthConfig ? 'supabase_auth' : 'demo_auth',
+    authMode: 'supabase_auth',
   });
 });
 

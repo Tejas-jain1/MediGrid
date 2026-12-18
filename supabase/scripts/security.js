@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { env } from '../config/env.js';
+const SESSION_SECRET = (process.env.SESSION_SECRET || 'medigrid-dev-local-session-secret-2026').trim();
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -28,7 +28,7 @@ export function signSessionToken(payload, expiresInSeconds = 60 * 60 * 24 * 7) {
     })
   ).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', env.sessionSecret)
+    .createHmac('sha256', SESSION_SECRET)
     .update(`${header}.${body}`)
     .digest('base64url');
   return `${header}.${body}.${sig}`;
@@ -40,7 +40,7 @@ export function verifySessionToken(token) {
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', env.sessionSecret)
+    .createHmac('sha256', SESSION_SECRET)
     .update(`${header}.${body}`)
     .digest('base64url');
 

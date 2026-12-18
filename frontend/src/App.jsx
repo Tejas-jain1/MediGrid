@@ -4,6 +4,7 @@ import { api } from './api/client';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { NotificationProvider } from './context/NotificationContext';
 import Layout from './components/Layout';
+import RealtimeSync from './components/RealtimeSync';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import ForgotPassword from './pages/ForgotPassword';
@@ -26,7 +27,16 @@ import Notifications from './pages/Notifications';
 import UserManagement from './pages/UserManagement';
 import Reports from './pages/Reports';
 
-function ProtectedShell({ children, scenario, setScenario, theme, toggleTheme, triggerRefresh }) {
+function ProtectedShell({
+  children,
+  scenario,
+  setScenario,
+  theme,
+  toggleTheme,
+  triggerRefresh,
+  realtimeStatus,
+  setRealtimeStatus,
+}) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -61,7 +71,9 @@ function ProtectedShell({ children, scenario, setScenario, theme, toggleTheme, t
       }}
       theme={theme}
       onToggleTheme={toggleTheme}
+      realtimeStatus={realtimeStatus}
     >
+      <RealtimeSync onDataChange={triggerRefresh} onStatusChange={setRealtimeStatus} />
       {children}
     </Layout>
   );
@@ -78,6 +90,7 @@ function SuperAdminRoute({ children }) {
 function AppRoutes({ scenario, setScenario, theme, toggleTheme }) {
   const { setDataSource } = useAuth();
   const [refreshKey, setRefreshKey] = useState(0);
+  const [realtimeStatus, setRealtimeStatus] = useState('connecting');
 
   const triggerRefresh = useCallback(() => {
     setRefreshKey((k) => k + 1);
@@ -111,6 +124,8 @@ function AppRoutes({ scenario, setScenario, theme, toggleTheme }) {
             theme={theme}
             toggleTheme={toggleTheme}
             triggerRefresh={triggerRefresh}
+            realtimeStatus={realtimeStatus}
+            setRealtimeStatus={setRealtimeStatus}
           >
             <Routes>
               <Route path="/" element={<Dashboard {...sharedProps} />} />

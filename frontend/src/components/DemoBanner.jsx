@@ -20,16 +20,15 @@ export default function DemoBanner({ dataSource }) {
         <span>
           {isDemo ? (
             <>
-              <strong>Synthetic Demo Data Mode:</strong> Displaying clearly labelled sample PHC inventory,
-              expiry windows, and baseline consumption forecasts. Configure{' '}
+              <strong>Local / Demo Mode:</strong> Configure{' '}
               <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px] dark:bg-amber-900/60">
-                SUPABASE_URL
+                VITE_SUPABASE_URL
               </code>{' '}
-              in backend{' '}
+              and{' '}
               <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px] dark:bg-amber-900/60">
-                .env
+                VITE_SUPABASE_ANON_KEY
               </code>{' '}
-              to connect live PostgreSQL.
+              to connect your Supabase Edge API &amp; Realtime database.
             </>
           ) : (
             <>

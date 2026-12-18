@@ -1,7 +1,6 @@
-import { hasSupabaseAuthConfig } from '../config/env.js';
 import { getSupabaseClient } from '../db/supabase.js';
 import { findUserById } from '../db/repository.js';
-import { sanitizeUser, verifySessionToken } from '../utils/security.js';
+import { sanitizeUser } from '../utils/security.js';
 
 export function normalizeRole(role) {
   const r = String(role || '').trim().toLowerCase();
@@ -53,20 +52,12 @@ export function extractToken(req) {
 
 export async function resolveUserFromToken(token) {
   if (!token) return null;
-
-  // Strictly use Supabase Auth when Supabase Auth is configured (no silent demo fallback)
-  if (hasSupabaseAuthConfig && getSupabaseClient()) {
-    const { data, error } = await getSupabaseClient().auth.getUser(token);
-    if (error || !data?.user) return null;
-    const profile = await findUserById(data.user.id);
-    return normalizeUserRecord(profile);
-  }
-
-  // Demo Auth Mode (when Supabase is not configured)
-  const payload = verifySessionToken(token);
-  if (!payload?.sub) return null;
-  const user = await findUserById(payload.sub);
-  return normalizeUserRecord(user);
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) return null;
+  const profile = await findUserById(data.user.id);
+  return normalizeUserRecord(profile);
 }
 
 export async function authenticateUser(req, res, next) {
@@ -111,7 +102,6 @@ export function requireApprovedUser(req, res, next) {
   next();
 }
 
-// Combined middleware matching existing routes
 export function requireAuth(req, res, next) {
   authenticateUser(req, res, (err) => {
     if (err) return next(err);
@@ -158,10 +148,12 @@ export function requirePhcAccess(paramOrBodyField = 'id') {
     if (!req.user) return res.status(401).json({ error: 'Authentication required.' });
     if (normalizeRole(req.user.role) === 'super_admin') return next();
     const targetPhcId =
-      req.params?.[paramOrBodyField] || req.query?.phcId || req.body?.phcId;
+      req.params?.[paramOrBodyField] ||
+      req.body?.[paramOrBodyField] ||
+      req.query?.[paramOrBodyField];
     if (targetPhcId && targetPhcId !== req.user.phcId) {
       return res.status(403).json({
-        error: `Forbidden: You do not have access to PHC ${targetPhcId}.`,
+        error: `Forbidden: You only have access to your assigned PHC (${req.user.phcId}).`,
       });
     }
     next();
